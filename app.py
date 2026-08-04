@@ -119,7 +119,10 @@ def render_sources(sources: list[dict], message_index: int) -> None:
                     data=pdf_path.read_bytes(),
                     file_name=pdf_path.name,
                     mime="application/pdf",
-                    key=f"pdf-{citation_id}-{pdf_path.name}-{index}",
+                    key=(
+                        f"pdf-{message_index}-{citation_id}-"
+                        f"{pdf_path.name}-{index}"
+                    ),
                 )
             if index < len(sources):
                 st.divider()
