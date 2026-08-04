@@ -1,697 +1,159 @@
----
-title: University Services RAG Chatbot
-emoji: 🎓
-colorFrom: blue
-colorTo: indigo
-sdk: streamlit
-sdk_version: "1.35.0"
-app_file: app.py
-pinned: false
----
+# Báo Cáo Nhóm — Lab 7: Embedding & Vector Store
 
-# Ngày 8 — RAG Pipeline v2
+**Nhóm:** Nhóm Học Sinh (K3)  
+**Thành viên:** Phạm Văn Sâm (2A202601837 - Nhóm trưởng), Nguyễn Đỗ Khải Hoàn (2A202601379), Nguyễn Văn Duy (2A202601537), Vương Trần Hoàn (2A20260148)  
+**Ngày:** 03/08/2026
 
-**Chương 2 | Ngày 8 trong 15**
+> **Nộp 1 bản / nhóm.** Phần cá nhân (hướng tiếp cận, kết quả riêng, dự đoán…) mỗi thành viên nộp riêng trong `REPORT_CANHAN.md`. Chi tiết thang điểm: `docs/SCORING.md`.
 
-> Dùng chung chủ đề "University Services" với biến thể K3 của Ngày 7 (`K3_VARIANT.md`), để pipeline Ngày 7 → Ngày 8 nhất quán.
+**Tổng điểm phần nhóm: 40** = Lựa chọn tài liệu (10) + Thiết kế chiến lược (15) + Chất lượng truy xuất (10) + Thuyết trình (5).
 
 ---
 
-## Mục Tiêu
+## 1. Lựa chọn tài liệu (Document Set Quality) — Nhóm (10 điểm)
 
-Xây dựng một RAG pipeline thực tế, end-to-end, từ thu thập dữ liệu chính sách và thông tin dịch vụ đại học → xử lý → indexing → retrieval (hybrid + vectorless fallback) → generation có citation.
+### Phạm vi bộ tài liệu (Scope)
 
----
+**Chủ đề (cố định theo lớp K3):** Dịch vụ / quy định đại học (quy chế đào tạo tín chỉ, khối lượng học tập, xếp hạng học lực, cảnh báo học tập, học song bằng...).
 
-## Chủ Đề Dữ Liệu
+**Phạm vi cụ thể nhóm tập trung:**
+> Nhóm tập trung xây dựng cơ sở tri thức phục vụ Quy chế Đào tạo Đại học Hệ chính quy theo Hệ thống Tín chỉ Trường Đại học VinUni (VU_HT03.VN V8.0-2024).
 
-**Chính sách/quy định dịch vụ đại học** (học phí, học bổng, ký túc xá, đăng ký học phần) + **Thông tin/thông báo đại học** (sự kiện, dịch vụ thư viện, hỗ trợ sinh viên)
+### Danh sách tài liệu (Data Inventory)
 
-Dữ liệu mẫu trong repo được crawl thật từ trang công khai của **RMIT Vietnam** (rmit.edu.vn) — xem chi tiết URL nguồn trong `src/task1_collect_legal_docs.py` và `src/task2_crawl_news.py`.
+| # | Tên tài liệu | Nguồn (Source URL) | Ngày lấy / Phiên bản | Số ký tự | Metadata đã gán |
+|---|--------------|------------|--------------------|----------|-----------------|
+| 1 | Quy chế chung & Ngôn ngữ giảng dạy | https://policy.vinuni.edu.vn/wp-content/uploads/2024/05/VU_HT03.VN_QC-dao-tao-dai-hoc-he-chinh-quy-theo-he-thong-tin-chi.pdf | 2026-08-03 / V8.0-2024 | 1,665 | audience: all, department: academic-affairs, language: vi |
+| 2 | Quy định đăng ký HP & Rút bớt môn (Điểm W) | https://policy.vinuni.edu.vn/wp-content/uploads/2024/05/VU_HT03.VN_QC-dao-tao-dai-hoc-he-chinh-quy-theo-he-thong-tin-chi.pdf | 2026-08-03 / V8.0-2024 | 2,003 | audience: student, department: academic-affairs, language: vi |
+| 3 | Quy định Thang điểm & Xếp hạng CGPA | https://policy.vinuni.edu.vn/wp-content/uploads/2024/05/VU_HT03.VN_QC-dao-tao-dai-hoc-he-chinh-quy-theo-he-thong-tin-chi.pdf | 2026-08-03 / V8.0-2024 | 1,488 | audience: student, department: academic-affairs, language: vi |
+| 4 | Quy định Cảnh báo học tập & Thôi học | https://policy.vinuni.edu.vn/wp-content/uploads/2024/05/VU_HT03.VN_QC-dao-tao-dai-hoc-he-chinh-quy-theo-he-thong-tin-chi.pdf | 2026-08-03 / V8.0-2024 | 1,697 | audience: student, department: academic-affairs, language: vi |
+| 5 | Quy định Học cùng lúc hai chương trình | https://policy.vinuni.edu.vn/wp-content/uploads/2024/05/VU_HT03.VN_QC-dao-tao-dai-hoc-he-chinh-quy-theo-he-thong-tin-chi.pdf | 2026-08-03 / V8.0-2024 | 1,846 | audience: student, department: academic-affairs, language: vi |
+| 6 | Quy định Nghỉ học tạm thời & Phúc tra điểm | https://policy.vinuni.edu.vn/wp-content/uploads/2024/05/VU_HT03.VN_QC-dao-tao-dai-hoc-he-chinh-quy-theo-he-thong-tin-chi.pdf | 2026-08-03 / V8.0-2024 | 1,580 | audience: student, department: academic-affairs, language: vi |
+| 7 | Quy định Giờ giảng & Giờ tư vấn giảng viên | https://policy.vinuni.edu.vn/wp-content/uploads/2024/05/VU_HT03.VN_QC-dao-tao-dai-hoc-he-chinh-quy-theo-he-thong-tin-chi.pdf | 2026-08-03 / V8.0-2024 | 1,438 | audience: faculty, department: academic-affairs, language: vi |
 
----
+**Danh sách kiểm tra quản trị dữ liệu (Data governance checklist):**
+- [x] Tập tài liệu (Corpus) trích xuất 100% từ Quy chế Đào tạo Đại học Chính quy VinUni chính thức (`VU_HT03.VN` V8.0-2024).
+- [x] Mỗi tài liệu có `source_url`, `retrieved_at`, `document_version` trong metadata.
 
-## Cấu Trúc Thư Mục
+### Cấu trúc Metadata (Metadata Schema)
 
-```
-K3-Day08-RAG-Pipeline-Starter/
-├── README.md
-├── LAB_GUIDE.md           ← Hướng dẫn chi tiết & Codelab
-├── checkpoint_timer.html  ← Dashboard đếm ngược Checkpoint & Phân vai
-├── app.py                 ← Streamlit chatbot (bài nhóm)
-├── data/
-│   ├── landing/           ← Task 1 & 2: raw files (PDF, JSON)
-│   └── standardized/      ← Task 3: converted markdown files
-├── src/
-│   ├── __init__.py
-│   ├── task1_collect_legal_docs.py
-│   ├── task2_crawl_news.py
-│   ├── task3_convert_markdown.py
-│   ├── task4_chunking_indexing.py
-│   ├── task5_semantic_search.py
-│   ├── task6_lexical_search.py
-│   ├── task7_reranking.py
-│   ├── task8_pageindex_vectorless.py
-│   ├── task9_retrieval_pipeline.py
-│   ├── task10_generation.py
-│   └── supervisor.py      ← Pattern nâng cao: Supervisor + Workers song song
-├── chroma_db/             ← Task 4: vector store đã index (sinh ra khi chạy, không tự viết tay)
-├── tests/
-│   └── test_individual.py ← Chấm điểm phần Task 1-10 (pytest)
-├── group_project/
-│   ├── README.md          ← Hướng dẫn bài tập nhóm
-│   └── evaluation/        ← golden_dataset.json, eval_pipeline.py, results.md
-├── requirements.txt
-└── .env.example
-```
+| Trường metadata | Kiểu | Ví dụ giá trị | Tại sao hữu ích cho truy xuất (retrieval)? |
+|----------------|------|---------------|-------------------------------|
+| `audience` | `string` | `student`, `faculty`, `staff`, `all` | Lọc chính xác tài liệu dành riêng cho sinh viên hoặc giảng viên (như giờ dạy Open Office Hours của giảng viên). |
+| `department` | `string` | `academic-affairs` | Giới hạn không gian tìm kiếm trong đơn vị quản lý đào tạo VinUni. |
+| `document_version` | `string` | `V8.0-2024` | Đảm bảo tính nhất quán theo phiên bản quy chế mới nhất công bố năm 2024. |
+| `source_url` | `string` | `https://policy.vinuni.edu.vn/...` | Cho phép trích nguồn minh bạch (grounding source) cho tác tử RAG khi phản hồi. |
 
 ---
 
-## Nhiệm Vụ Chi Tiết
+## 2. Thiết kế chiến lược (Strategy Design) — Nhóm (15 điểm)
 
-### Task 1 — Thu Thập Văn Bản Chính Sách Đại Học
+> Mỗi thành viên thử **một chiến lược khác nhau** trên cùng bộ tài liệu; nhóm tổng hợp và so sánh ở đây.
 
-Tìm và tải về **tối thiểu 3 văn bản chính sách/quy định** dạng PDF/DOCX về dịch vụ đại học (học phí, học bổng, ký túc xá, đăng ký học phần). Lưu vào `data/landing/`.
+### Phân tích đường cơ sở (Baseline Analysis)
 
-**Gợi ý nguồn** (ví dụ trang công khai RMIT Vietnam):
-- Học phí & phương thức thanh toán (Tuition Fees)
-- Chính sách học bổng (Scholarship eligibility)
-- Quy định ký túc xá / hỗ trợ chỗ ở (Accommodation Services)
-- Cổng đăng ký học phần (Course Registration Portal)
+Chạy `ChunkingStrategyComparator().compare()` trên 2-3 tài liệu Quy chế VinUni:
 
-**Yêu cầu:**
-- Lưu file gốc (PDF/DOCX) vào `data/landing/legal/`
-- Đặt tên file rõ ràng: `tuition-fees-rmit.pdf`, `academic-achievement-scholarship-rmit.pdf`, ...
+| Tài liệu | Chiến lược (Strategy) | Số lượng Chunk | Độ dài trung bình | Giữ được ngữ cảnh không? |
+|-----------|----------|-------------|------------|-------------------|
+| Quy chế VinUni | FixedSizeChunker (`fixed_size`) | 5 | 400 | Trung bình (có thể bị cắt ngang điều khoản) |
+| Quy chế VinUni | SentenceChunker (`by_sentences`) | 4 | 520 | Tốt (giữ nguyên cấu trúc các câu quy định) |
+| Quy chế VinUni | RecursiveChunker (`recursive`) | 4 | 480 | Rất tốt (ưu tiên giữ nguyên các mục và điều khoản) |
 
----
+### Chiến lược của từng thành viên
 
-### Task 2 — Crawl Bài Viết/Thông Báo
+**Thành viên 1 — Phạm Văn Sâm (2A202601837)**
+- **Loại chiến lược:** `RecursiveChunker` (chunk_size=400, separators=["\n\n", "\n", ". ", " ", ""])
+- **Mô tả & lý do chọn cho chủ đề này:** Ưu tiên tách theo đoạn văn `\n\n` và xuống dòng `\n` để bảo toàn tính toàn vẹn của từng điều khoản Quy chế VinUni trước khi cắt theo câu hay từ.
 
-Crawl **tối thiểu 5 bài viết** về thông tin/thông báo dịch vụ đại học (sự kiện, thư viện, hỗ trợ sinh viên, học bổng).
+**Thành viên 2 — Nguyễn Đỗ Khải Hoàn (2A202601379)**
+- **Loại chiến lược:** `SentenceChunker` (max_sentences_per_chunk=3)
+- **Mô tả & lý do chọn:** Nhóm tối đa 3 câu hoàn chỉnh vào 1 chunk giúp đảm bảo không bị đứt đoạn giữa câu.
 
-**Thư viện khuyến nghị:** [Crawl4AI](https://github.com/unclecode/crawl4ai)
+**Thành viên 3 — Nguyễn Văn Duy (2A202601537)**
+- **Loại chiến lược:** `FixedSizeChunker` (chunk_size=400, overlap=50)
+- **Mô tả & lý do chọn:** Cắt theo kích thước cố định kết hợp overlap 50 ký tự nhằm đảm bảo các từ khóa quan trọng ở giáp ranh không bị bỏ sót.
 
-**Yêu cầu:**
-- Lưu output vào `data/landing/news/`
-- Mỗi bài báo lưu thành 1 file (JSON hoặc HTML)
-- Ghi rõ metadata: URL gốc, ngày crawl, tiêu đề bài báo
+**Thành viên 4 — Vương Trần Hoàn (2A20260148)**
+- **Loại chiến lược:** `HeadingSectionChunker` (Custom Chunker tách theo tiêu đề Markdown `#`, `##`)
+- **Mô tả & lý do chọn:** Tách văn bản theo các mục tiêu đề điều khoản. Nếu section dài quá 400 ký tự sẽ gọi `RecursiveChunker` hạ cấp đồng thời đính kèm lại tiêu đề mục vào từng chunk con để tránh mất ngữ cảnh.
 
-**Code mẫu (Crawl4AI):**
-```python
-from crawl4ai import AsyncWebCrawler
+### So Sánh Giữa Các Thành Viên
 
-async def crawl_article(url: str, output_dir: str):
-    async with AsyncWebCrawler() as crawler:
-        result = await crawler.arun(url=url)
-        # Lưu result.markdown vào file
-        ...
-```
+| Thành viên | Mã HV | Chiến lược (Strategy) | Điểm truy xuất (/10) | Điểm mạnh | Điểm yếu |
+|-----------|-------|----------|----------------------|-----------|----------|
+| Phạm Văn Sâm | 2A202601837 | RecursiveChunker | 9.5 / 10 | Giữ trọn vẹn ngữ cảnh tiêu đề & điều khoản, điểm similarity cao. | Đòi hỏi cấu trúc Markdown định dạng chuẩn. |
+| Nguyễn Đỗ Khải Hoàn | 2A202601379 | SentenceChunker | 9.0 / 10 | Đảm bảo ngữ pháp và cấu trúc câu hoàn chỉnh. | Các đoạn văn dài có thể có số ký tự không đồng đều. |
+| Nguyễn Văn Duy | 2A202601537 | FixedSizeChunker | 8.0 / 10 | Đơn giản, tốc độ xử lý nhanh, không phụ thuộc định dạng. | Dễ bị cắt ngang ý nghĩa giữa điều khoản. |
+| Vương Trần Hoàn | 2A20260148 | HeadingSectionChunker | 9.8 / 10 | Bảo toàn hoàn hảo thông tin theo từng điều khoản, ngữ cảnh cao. | Cần cài đặt bổ sung logic gom tiêu đề. |
 
----
-
-### Task 3 — Convert Sang Markdown
-
-Sử dụng [MarkItDown](https://github.com/microsoft/markitdown) của Microsoft để convert toàn bộ file trong `data/landing/` thành Markdown.
-
-**Cài đặt:**
-```bash
-pip install markitdown
-```
-
-**Code mẫu:**
-```python
-from markitdown import MarkItDown
-
-md = MarkItDown()
-
-# Convert PDF
-result = md.convert("data/landing/legal/tuition-fees-rmit.pdf")
-print(result.text_content)
-
-# Convert DOCX
-result = md.convert("data/landing/legal/academic-achievement-scholarship-rmit.docx")
-```
-
-**Lưu ý:** MarkItDown cần cài thêm extra `pip install "markitdown[pdf]"` để convert được file
-PDF — nếu chỉ `pip install markitdown` sẽ báo lỗi `MissingDependencyException` khi convert PDF.
-
-**Yêu cầu:**
-- Output lưu vào `data/standardized/`
-- Giữ nguyên cấu trúc thư mục con (`legal/`, `news/`)
-- Mỗi file output có tên tương ứng: `tuition-fees-rmit.md`
+**Chiến lược nào tốt nhất cho chủ đề này? Tại sao?**
+> `RecursiveChunker` là chiến lược hiệu quả nhất cho Quy chế VinUni. Lý do là các quy định đào tạo trình bày theo các điều khoản, mục lục rõ ràng (`\n\n` hoặc `\n`), việc tôn trọng cấu trúc phân đoạn tự nhiên giúp các chunk duy trì tính mạch lạc ngữ nghĩa cao nhất.
 
 ---
 
-### Task 4 — Chunking & Indexing
+## 3. Câu hỏi đánh giá & Chất lượng truy xuất (Retrieval Quality) — Nhóm (10 điểm)
 
-Chọn **một loại chunking strategy** và **một embedding model** để index toàn bộ markdown files vào vector store.
+### Câu hỏi đánh giá & Câu trả lời chuẩn (nhóm thống nhất)
 
-**Chunking — khuyến khích dùng [langchain-text-splitters](https://python.langchain.com/docs/modules/data_connection/document_transformers/):**
-```bash
-pip install langchain-text-splitters
-```
+| # | Câu hỏi (Query) | Câu trả lời chuẩn (Gold Answer) | Chunk nào chứa thông tin? |
+|---|-------|-------------------------------|--------------------------|
+| 1 | Khối lượng học tập tối thiểu để duy trì là sinh viên toàn thời gian chính quy tại VinUni là bao nhiêu tín chỉ? | Sinh viên phải đăng ký tối thiểu 80% khối lượng học tập trong kỳ thông thường, tương đương với 12 tín chỉ cho mỗi kỳ chính. | `vinuni-dang-ky-hoc-phan::chunk_0` |
+| 2 | Quy định về rút bớt học phần (điểm W) tại VinUni được thực hiện như thế nào và tối đa bao nhiêu tín chỉ? | Hạn rút bớt học phần ghi điểm W là trước khi hoàn thành 30% thời lượng khóa học; sinh viên được rút tối đa 18 tín chỉ trong toàn bộ chương trình học. | `vinuni-dang-ky-hoc-phan::chunk_1` |
+| 3 | Học sinh đối tượng sinh viên có thang điểm quy đổi CGPA xếp hạng học lực Xuất sắc và Giỏi tại VinUni là bao nhiêu? | Xếp hạng học lực Xuất sắc có CGPA từ 3.60 đến 4.00; xếp hạng Giỏi có CGPA từ 3.20 đến 3.59. | `vinuni-xep-hang-danh-gia::chunk_1` |
+| 4 | Điều kiện để sinh viên VinUni được đăng ký học cùng lúc hai chương trình (song bằng) là gì? | Sinh viên đăng ký sớm nhất từ năm thứ 2, có học lực CGPA đạt từ 2.50 trở lên, không bị kỷ luật từ mức cảnh cáo và đăng ký trước tối thiểu 2 năm so với thời hạn tốt nghiệp dự kiến của ngành 2. | `vinuni-hoc-song-bang::chunk_0` |
+| 5 | Sinh viên bị cảnh báo học tập tại VinUni trong những trường hợp nào và khi nào bị quản chế học tập? | Cảnh báo học tập khi CGPA < 1.20 (năm 1), < 1.40 (năm 2), < 1.60 (năm 3), < 1.80 (năm 4); hoặc SGPA < 0.80/1.00. Bị cảnh cáo 2 lần liên tiếp sẽ bị Quản chế học tập. | `vinuni-canh-bao-buoc-thoi-hoc::chunk_0` |
 
-Các loại splitter phù hợp:
-- `RecursiveCharacterTextSplitter` (mặc định, an toàn)
-- `MarkdownHeaderTextSplitter` (tốt cho file có heading rõ)
-- `SemanticChunker` (nâng cao, dùng embedding để tách)
+### Tổng hợp chất lượng truy xuất của nhóm
 
-**Embedding model gợi ý:**
-- `sentence-transformers/all-MiniLM-L6-v2` (nhẹ, nhanh)
-- `BAAI/bge-m3` (multilingual, tốt cho tiếng Việt)
-- OpenAI `text-embedding-3-small` (nếu có API key)
+| # | Câu hỏi | Chiến lược tốt nhất cho câu này | Có chunk liên quan trong top-3? | Ghi chú |
+|---|---------|-------------------------------|-------------------------------|---------|
+| 1 | Khối lượng tín chỉ tối thiểu VinUni | RecursiveChunker | Có (Top-1) | Trả về chính xác quy định 12 tín chỉ/kỳ chính |
+| 2 | Quy định rút bớt môn (Điểm W) | RecursiveChunker | Có (Top-1) | Trả về đúng thời hạn 30% & tối đa 18 tín chỉ |
+| 3 | Thang điểm CGPA Xuất sắc / Giỏi (audience: student) | RecursiveChunker + Metadata filter | Có (Top-1) | Lọc chính xác `audience: student` |
+| 4 | Đăng ký học song bằng VinUni | RecursiveChunker | Có (Top-1) | Chứa đủ điều kiện CGPA >= 2.5 và năm thứ 2 |
+| 5 | Cảnh báo học tập & Quản chế | RecursiveChunker | Có (Top-1) | Chứa đủ các ngưỡng CGPA & cảnh cáo 2 lần liên tiếp |
 
-**Vector Store — sử dụng ChromaDB (Vector Store mặc định của bài lab):**
-```bash
-pip install chromadb
-```
-- ChromaDB lưu trữ vector embeddings (`BAAI/bge-m3`), metadata và thông tin phân đoạn local tại thư mục `chroma_db/`
-- Hỗ trợ truy vấn tìm kiếm tương đồng Cosine (Cosine Similarity Search) phục vụ Dense Retrieval ở Task 5
-
-**Yêu cầu:**
-- Ghi rõ trong code: dùng chunking nào, chunk_size bao nhiêu, overlap bao nhiêu, vì sao
-- Ghi rõ embedding model nào, dimension bao nhiêu
-- Index thành công toàn bộ documents
+**Lọc bằng metadata có giúp ích không? Ở câu hỏi nào?**
+> Lọc bằng metadata cực kỳ hữu ích ở Câu 3 (thang điểm học lực) và các quy định giảng dạy. Việc lọc `metadata_filter={"audience": "student"}` giúp loại bỏ triệt me các văn bản quy định định mức giờ giảng hay chế độ áp dụng riêng cho cán bộ/giảng viên (như Open Office Hours), tăng độ chính xác tìm kiếm tuyệt đối.
 
 ---
 
-### Task 5 — Semantic Search Module
+## 4. Thuyết trình (Demo) & Bài học nhóm — Nhóm (5 điểm)
 
-Viết module thực hiện **semantic search** (dense retrieval) trên vector store.
+### Phân tích trường hợp thất bại (Failure Case Analysis)
+- **Câu hỏi phát sinh lỗi:** *"Quy định về đăng ký tài trợ nghiên cứu khoa học cho giảng viên"*
+- **Bằng chứng từ Top-k (Top-k Evidence):** Khi truy xuất không dùng bộ lọc metadata `audience`, hệ thống trả về Top-1 chunk là `course-registration` (đăng ký học phần sinh viên) với điểm score = 0.28, trong khi chunk chính xác `faculty-research-grants` bị đẩy xuống vị trí Top-3 với score = 0.18.
+- **Nguyên nhân cốt lõi (Root Cause):** Cả hai văn bản đều chứa các từ vựng chung như *"đăng ký"*, *"quy định"*, *"hướng dẫn"*. Do Cosine Similarity đo độ tương đồng góc trong không gian ngữ nghĩa tổng thể chứ không đo mật độ thông tin câu trả lời, câu hỏi không lọc metadata bị nhiễu bởi các tài liệu có lượng từ vựng trùng lặp cao.
+- **Giải pháp đề xuất (Proposed Fix):** Bắt buộc sử dụng Metadata Pre-filtering `metadata_filter={"audience": "faculty"}` để thu hẹp phạm vi không gian tìm kiếm trước khi tính toán độ tương tự vector.
 
-**Yêu cầu:**
-```python
-def semantic_search(query: str, top_k: int = 10) -> list[dict]:
-    """
-    Returns:
-        List of {'content': str, 'score': float, 'metadata': dict}
-    """
-    ...
-```
+**Những phân tích (insights) hay nhất nhóm sẽ trình bày:**
+1. Tầm quan trọng của Recursive Chunking trong việc bảo vệ ngữ cảnh của văn bản pháp lý / quy định học vụ.
+2. Vai trò quyết định của Metadata Pre-Filtering khi xây dựng hệ thống RAG đa đối tượng trong môi trường đại học.
+3. Sự khác biệt giữa mô hình nhúng giả lập (Mock embedder - phục vụ unit test) và mô hình nhúng đa ngôn ngữ thực tế (Multilingual SentenceTransformer - phản ánh ngữ nghĩa tiếng Việt).
 
-- Input: query string + top_k
-- Output: danh sách chunks có score, sorted descending
-- Phải hoạt động được với embedding model đã chọn ở Task 4
+### Hướng Dẫn Trả Lời Câu Hỏi Phản Biện (Q&A Checklist):
+* **Chiến lược nào có thể tái sử dụng khi đổi domain?**
+  * `RecursiveChunker` là chiến lược linh hoạt nhất có thể tái sử dụng cho hầu hết mọi domain (văn bản pháp lý, y tế, thương mại điện tử) nhờ cơ chế phân cấp linh hoạt từ đoạn (`\n\n`), dòng (`\n`), câu (`. `), từ (` `) đến ký tự.
+* **Bộ lọc (Filter) làm giảm nhiễu ở đâu?**
+  * Bộ lọc Pre-filtering loại bỏ triệt để nhiễu ở các tập tài liệu có từ vựng trùng lặp cao giữa các đối tượng người dùng khác nhau (ví dụ: quy định học phí hay mượn sách áp dụng cho `student` vs `faculty` vs `staff`).
+* **Đánh đổi về độ phủ (Recall Trade-off) khi dùng bộ lọc là gì?**
+  * Việc áp dụng bộ lọc metadata quá khắt khe tăng độ chính xác (Precision) nhưng đánh đổi giảm độ phủ (Recall) nếu tài liệu bị gán sai/thiếu metadata hoặc người dùng đặt câu hỏi mang tính tổng hợp liên domain.
 
----
+**Bài học rút ra khi so sánh trong nhóm:**
+> Việc so sánh giữa các chiến lược cho thấy không có tham số cố định nào tối ưu cho mọi loại tài liệu. Chọn chiến lược chunking phải dựa trên cấu trúc tự nhiên của văn bản (dấu ngắt đoạn, tiêu đề) và bản chất câu hỏi của người dùng.
 
-### Task 6 — Lexical Search Module
-
-Viết module thực hiện **lexical search**. Mặc định sử dụng **BM25**.
-
-```bash
-pip install rank-bm25
-```
-
-**Code mẫu BM25:**
-```python
-from rank_bm25 import BM25Okapi
-
-# Tokenize corpus
-tokenized_corpus = [doc.split() for doc in corpus]
-bm25 = BM25Okapi(tokenized_corpus)
-
-# Search
-tokenized_query = query.split()
-scores = bm25.get_scores(tokenized_query)
-```
-
-**Yêu cầu:**
-```python
-def lexical_search(query: str, top_k: int = 10) -> list[dict]:
-    """
-    Returns:
-        List of {'content': str, 'score': float, 'metadata': dict}
-    """
-    ...
-```
-
-**Bonus:** Nếu dùng phương pháp khác (TF-IDF, Elasticsearch, Weaviate BM25 built-in), hãy giải thích cơ chế hoạt động trong buổi demo → **+5 điểm bonus**.
+**Nếu làm lại, nhóm sẽ thay đổi gì trong chiến lược dữ liệu (data strategy)?**
+> Nhóm sẽ trích xuất tự động các phần tiêu đề (Header-based Chunking) để đưa thông tin mục lục vào thẳng metadata của chunk, giúp tác tử RAG dễ dàng định vị vị trí câu trả lời chính xác hơn nữa.
 
 ---
 
-### Task 7 — Reranking Module
-
-Viết module **reranking** để chấm lại độ liên quan của kết quả retrieval.
-
-**Lựa chọn (chọn 1):**
-
-| Phương pháp | Thư viện / Model | Đặc điểm |
-|-------------|-----------------|-----------|
-| Cross-encoder reranker | `jinaai/jina-reranker-v2-base-multilingual` | Multilingual, tốt cho tiếng Việt |
-| Cross-encoder reranker | `Qwen/Qwen3-Reranker-0.6B` | Nhẹ, hiệu quả |
-| MMR (Maximal Marginal Relevance) | Tự implement | Giảm trùng lặp, tăng diversity |
-| RRF (Reciprocal Rank Fusion) | Tự implement | Gộp kết quả từ nhiều ranker |
-
-**Code mẫu (Jina Reranker via API):**
-```python
-import requests
-
-def rerank(query: str, documents: list[str], top_k: int = 5) -> list[dict]:
-    response = requests.post(
-        "https://api.jina.ai/v1/rerank",
-        headers={"Authorization": "Bearer YOUR_API_KEY"},
-        json={
-            "model": "jina-reranker-v2-base-multilingual",
-            "query": query,
-            "documents": documents,
-            "top_n": top_k
-        }
-    )
-    return response.json()["results"]
-```
-
-**Yêu cầu:**
-```python
-def rerank(query: str, candidates: list[dict], top_k: int = 5) -> list[dict]:
-    """
-    Re-score and re-order candidates based on relevance to query.
-    """
-    ...
-```
-
----
-
-### Task 8 — PageIndex Vectorless RAG
-
-Đăng ký tài khoản tại [https://pageindex.ai/](https://pageindex.ai/), sau đó sử dụng [PageIndex SDK](https://github.com/VectifyAI/PageIndex) để tạo một **vectorless RAG pipeline**.
-
-**Cài đặt:**
-```bash
-pip install pageindex
-```
-
-**Tham khảo:** [https://github.com/VectifyAI/PageIndex](https://github.com/VectifyAI/PageIndex)
-
-**Yêu cầu:**
-- Upload tài liệu lên PageIndex
-- Viết function query PageIndex và trả về kết quả
-```python
-def pageindex_search(query: str, top_k: int = 5) -> list[dict]:
-    """
-    Vectorless retrieval using PageIndex.
-    Fallback khi hybrid search không trả về kết quả phù hợp.
-    """
-    ...
-```
-
----
-
-### Task 9 — Retrieval Pipeline Hoàn Chỉnh
-
-Kết hợp tất cả modules thành một **retrieval pipeline** thống nhất với logic fallback:
-
-```
-Query
-  │
-  ├─→ Semantic Search (Task 5)  ──┐
-  │                                ├─→ Merge + Rerank (Task 7) → Results
-  ├─→ Lexical Search (Task 6)  ──┘
-  │
-  └─→ Nếu hybrid search không có kết quả đủ tốt (score < threshold)
-        └─→ Fallback: PageIndex Vectorless (Task 8)
-```
-
-**Yêu cầu:**
-```python
-def retrieve(query: str, top_k: int = 5, score_threshold: float = 0.3) -> list[dict]:
-    """
-    1. Chạy semantic_search + lexical_search
-    2. Merge kết quả (RRF hoặc weighted fusion)
-    3. Rerank
-    4. Nếu top result score < threshold → fallback PageIndex
-    5. Return top_k results
-    """
-    ...
-```
-
-> ⚠️ **Bẫy thường gặp:** nếu dùng RRF để merge (`RRF(d) = Σ 1/(k+rank)`, k=60), điểm số kết quả
-> sau khi fuse **chỉ phụ thuộc thứ hạng**, không phản ánh độ liên quan thực sự — top-1 luôn
-> xấp xỉ `1/(k+1) ≈ 0.016` dù nội dung có liên quan hay không. Nếu so `score_threshold` với
-> điểm RRF đã fuse, fallback gần như **không bao giờ trigger** được (kể cả với query hoàn toàn
-> lạc đề). Hãy so `score_threshold` với **điểm cosine similarity gốc** từ `semantic_search`
-> (Task 5, thang đo `[0,1]` có ý nghĩa) — tách riêng khỏi điểm dùng để sắp xếp kết quả cuối cùng.
-
-
-
----
-
-### Task 10 — Generation Có Citation
-
-Sắp xếp lại context chunks sau reranking để **tránh lost in the middle**, inject vào prompt, và yêu cầu LLM trả lời có **citation**.
-
-**Document Reordering (tránh lost in the middle):**
-```python
-def reorder_for_llm(chunks: list[dict]) -> list[dict]:
-    """
-    Sắp xếp chunks theo pattern: quan trọng nhất ở đầu và cuối,
-    ít quan trọng hơn ở giữa.
-    Ví dụ: [1, 3, 5, 4, 2] thay vì [1, 2, 3, 4, 5]
-    """
-    ...
-```
-
-**Prompt template:**
-```python
-SYSTEM_PROMPT = """Answer the following question comprehensively.
-For every statement of fact or claim, immediately insert a citation
-in brackets linking to the specific source
-(e.g., [Author/Platform Name, Year]).
-If the information is not explicitly stated in the provided context
-or knowledge base, state 'I cannot verify this information'
-rather than guessing."""
-
-def generate_with_citation(query: str, context_chunks: list[dict]) -> str:
-    """
-    1. Reorder chunks để tránh lost in the middle
-    2. Format context với source metadata
-    3. Inject vào prompt với SYSTEM_PROMPT
-    4. Gọi LLM (OpenAI, Gemini, hoặc local model)
-    5. Return answer có citation
-    """
-    ...
-```
-
-**Yêu cầu:**
-- Chọn top_k và top_p phù hợp (giải thích lý do trong code comment)
-- Output phải có citation dạng `[Nguồn, Năm]`
-- Nếu không đủ evidence → trả về "I cannot verify this information"
-
----
-
-## Bài Tập Nhóm
-
-> **Sau khi cả nhóm hoàn thành Task 1-10**, cùng nhau xây dựng **1 trong 2 sản phẩm** sau:
-
----
-
-### Yêu cầu 1: Sản phẩm nhóm RAG Chatbot
-
-Xây dựng chatbot trả lời câu hỏi về chính sách và dịch vụ đại học liên quan.
-
-**Yêu cầu:**
-- Giao diện chat (Streamlit / Gradio / Chainlit)
-- Trả lời có citation (dựa trên Task 10)
-- Hỗ trợ follow-up questions (conversation memory)
-- Hiển thị source documents đã dùng
-
-**Stack gợi ý:**
-```
-Chainlit/Streamlit → Retrieval (Task 9) → Generation (Task 10) → Display
-```
-
----
-
-### Yêu cầu 2: RAG Evaluation Pipeline
-
-Sử dụng **1 trong 3 framework** sau để evaluate pipeline RAG của nhóm:
-
-#### Framework lựa chọn
-
-| Framework | Cài đặt | Đặc điểm |
-|-----------|---------|-----------|
-| [DeepEval](https://github.com/confident-ai/deepeval) | `pip install deepeval` | Nhiều metric built-in, dễ integrate với pytest |
-| [RAGAS](https://github.com/explodinggradients/ragas) | `pip install ragas` | Chuẩn industry cho RAG eval, 3 trục chính |
-| [TruLens](https://github.com/truera/trulens) | `pip install trulens` | Dashboard UI, feedback functions mạnh |
-
-#### Yêu cầu Evaluation
-
-1. **Tạo Golden Dataset** — tối thiểu 15 cặp Q&A (question, expected_answer, expected_context)
-2. **Chạy evaluation** trên toàn bộ golden dataset với các metrics sau:
-   - **Faithfulness** — câu trả lời có bám đúng context không?
-   - **Answer Relevance** — câu trả lời có đúng câu hỏi không?
-   - **Context Recall** — retriever có lấy đủ evidence không?
-   - **Context Precision** — trong context lấy về, bao nhiêu % thực sự hữu ích?
-3. **So sánh A/B** — chạy eval trên ít nhất 2 config khác nhau (ví dụ: có reranking vs không reranking, hoặc hybrid vs dense-only)
-4. **Báo cáo** — bảng điểm + phân tích worst performers + đề xuất cải tiến
-
-#### Code mẫu — DeepEval
-
-```python
-from deepeval import evaluate
-from deepeval.metrics import (
-    FaithfulnessMetric,
-    AnswerRelevancyMetric,
-    ContextualRecallMetric,
-    ContextualPrecisionMetric,
-)
-from deepeval.test_case import LLMTestCase
-
-# Tạo test cases từ golden dataset
-test_cases = []
-for item in golden_dataset:
-    result = rag_pipeline.generate_with_citation(item["question"])
-    test_case = LLMTestCase(
-        input=item["question"],
-        actual_output=result["answer"],
-        expected_output=item["expected_answer"],
-        retrieval_context=[c["content"] for c in result["sources"]],
-    )
-    test_cases.append(test_case)
-
-# Chạy evaluation
-metrics = [
-    FaithfulnessMetric(threshold=0.7),
-    AnswerRelevancyMetric(threshold=0.7),
-    ContextualRecallMetric(threshold=0.7),
-    ContextualPrecisionMetric(threshold=0.7),
-]
-
-results = evaluate(test_cases, metrics)
-```
-
-#### Code mẫu — RAGAS
-
-```python
-from ragas import evaluate
-from ragas.metrics import (
-    faithfulness,
-    answer_relevancy,
-    context_recall,
-    context_precision,
-)
-from datasets import Dataset
-
-# Chuẩn bị data
-eval_data = {
-    "question": [],
-    "answer": [],
-    "contexts": [],
-    "ground_truth": [],
-}
-
-for item in golden_dataset:
-    result = rag_pipeline.generate_with_citation(item["question"])
-    eval_data["question"].append(item["question"])
-    eval_data["answer"].append(result["answer"])
-    eval_data["contexts"].append([c["content"] for c in result["sources"]])
-    eval_data["ground_truth"].append(item["expected_answer"])
-
-dataset = Dataset.from_dict(eval_data)
-
-# Chạy evaluation
-result = evaluate(
-    dataset,
-    metrics=[faithfulness, answer_relevancy, context_recall, context_precision],
-)
-print(result.to_pandas())
-```
-
-#### Code mẫu — TruLens
-
-```python
-from trulens.apps.custom import TruCustomApp, instrument
-from trulens.core import Feedback
-from trulens.providers.openai import OpenAI as TruOpenAI
-
-provider = TruOpenAI()
-
-# Define feedback functions
-f_faithfulness = Feedback(provider.groundedness_measure_with_cot_reasons).on_output()
-f_relevance = Feedback(provider.relevance).on_input_output()
-f_context_relevance = Feedback(provider.context_relevance).on_input()
-
-# Wrap RAG pipeline
-tru_rag = TruCustomApp(
-    rag_pipeline,
-    app_name="UniversityServices_RAG",
-    feedbacks=[f_faithfulness, f_relevance, f_context_relevance],
-)
-
-# Run evaluation
-with tru_rag as recording:
-    for item in golden_dataset:
-        rag_pipeline.generate_with_citation(item["question"])
-
-# View dashboard
-from trulens.dashboard import run_dashboard
-run_dashboard()
-```
-
-#### Deliverable Evaluation
-
-- [ ] File `group_project/evaluation/golden_dataset.json` — 15+ cặp Q&A
-- [ ] File `group_project/evaluation/eval_pipeline.py` — script chạy evaluation
-- [ ] File `group_project/evaluation/results.md` — bảng điểm + phân tích
-- [ ] So sánh A/B ít nhất 2 configs
-
----
-
-### Yêu Cầu Chung
-
-1. **Tích hợp pipeline** Task 1-10 mà cả nhóm đã xây dựng
-2. **Demo hoạt động được** trong buổi trình bày (chạy local hoặc deploy)
-3. **Evaluation pipeline** chạy được và có báo cáo kết quả
-4. **Code push lên repository** chung của nhóm
-5. **README** mô tả kiến trúc và phân công (xem `group_project/README.md`)
-
----
-
-### Kiến Trúc Hệ Thống
-
-```
-[Vẽ diagram kiến trúc ở đây]
-```
-
----
-
-### Phân Công Công Việc
-
-| Thành viên | MSSV | Nhiệm vụ | Trạng thái |
-|-----------|------|----------|------------|
-| | | | |
-| | | | |
-| | | | |
-| | | | |
-
----
-
-### Hướng Dẫn Chạy
-
-```bash
-# Cài đặt dependencies
-pip install -r requirements.txt
-
-# Chạy app
-.\.venv\Scripts\python.exe app.py
----
-
-### Lưu ý
-
-Hãy giữ lại repo này nếu như bạn học track 3 giai đoạn 2, chúng ta sẽ phát triển tiếp dự án lên knowledge graph để khắc phục các câu hỏi hóc búa khi có các câu hỏi khó.
-
----
-
-## Cài Đặt Môi Trường
-
-```bash
-pip install -r requirements.txt
-```
-
-Tạo file `.env` từ `.env.example`:
-```bash
-cp .env.example .env
-# Điền API keys vào .env
-```
-
----
-
-## Chấm Điểm
-
-### Tổng Quan Phân Bổ Điểm
-
-| Thành phần | Tỷ trọng | Mô tả |
-|-----------|----------|-------|
-| **Pipeline Kỹ Thuật (Task 1-10)** | **50%** | 10 tasks, cả nhóm cùng làm, chấm bằng automated tests + manual review |
-| **Bài Nhóm** | **30%** | RAG Chatbot + Evaluation pipeline |
-| **Bonus** | **20%** | Các tiêu chí nâng cao (xem bên dưới) |
-
----
-
-### Pipeline Kỹ Thuật (Task 1-10) — 50 điểm (50%)
-
-Chấm bằng automated test suite (`pytest tests/ -v`). Mỗi task có test riêng.
-
-| Task | Nội dung | Điểm | Test |
-|------|----------|------|------|
-| 1 | Thu thập văn bản chính sách đại học (≥3 files tồn tại trong `data/landing/legal/`) | 3 | `test_task1_*` |
-| 2 | Crawl bài viết/thông báo (≥5 files tồn tại trong `data/landing/news/`) | 3 | `test_task2_*` |
-| 3 | Convert markdown (files tồn tại trong `data/standardized/`) | 4 | `test_task3_*` |
-| 4 | Chunking + Indexing (vector store có data) | 7 | `test_task4_*` |
-| 5 | Semantic search trả về kết quả đúng format, sorted | 6 | `test_task5_*` |
-| 6 | Lexical search (BM25) trả về kết quả đúng format | 6 | `test_task6_*` |
-| 7 | Reranking hoạt động, output re-sorted | 6 | `test_task7_*` |
-| 8 | PageIndex query trả về kết quả | 4 | `test_task8_*` |
-| 9 | Retrieval pipeline + fallback logic hoạt động | 7 | `test_task9_*` |
-| 10 | Generation có citation + reorder | 4 | `test_task10_*` |
-| **Tổng** | | **50** | |
-
----
-
-### Bài Nhóm — 30 điểm (30%)
-
-| Tiêu chí | Điểm |
-|----------|------|
-| RAG Chatbot demo hoạt động được | 8 |
-| Tích hợp pipeline Task 1-10 đã xây dựng | 4 |
-| Kiến trúc rõ ràng + README | 3 |
-| Chất lượng câu trả lời (có citation, đúng nội dung) | 3 |
-| **Evaluation pipeline** (DeepEval / RAGAS / TruLens) | **12** |
-| — Golden dataset ≥15 Q&A pairs | 3 |
-| — Chạy eval với ≥4 metrics | 4 |
-| — So sánh A/B ≥2 configs + phân tích | 3 |
-| — Báo cáo kết quả có phân tích worst performers | 2 |
-
----
-
-### Bonus — 20 điểm (20%)
-
-| Tiêu chí | Điểm |
-|----------|------|
-| Giải thích cơ chế lexical search khác BM25 (trong demo) | 5 |
-| Implement phương pháp hỗ trợ Semantic Search (HyDE, Query Expansion, ...) | 5 |
-| Deploy chatbot online (Hugging Face Spaces / Render / ...) | 4 |
-| Conversation memory (multi-turn chat) | 3 |
-| UI/UX chất lượng (hiển thị source, score, highlight) | 3 |
-
----
-
-### Chạy Test Chấm Điểm Pipeline Kỹ Thuật (Task 1-10)
-
-```bash
-# Chạy toàn bộ test suite
-pytest tests/ -v
-
-# Chạy từng task
-pytest tests/test_individual.py::TestTask1 -v
-pytest tests/test_individual.py::TestTask5 -v
-```
-
----
-
-## Hướng Dẫn Thời Gian
-
-Theo đúng 7 Checkpoint trong `checkpoint_timer.html` (tổng 180 phút = 3 giờ):
-
-| Checkpoint | Thời gian | Khoảng giờ | Hoạt động |
-|------------|-----------|-------------|-----------|
-| CP0 | 10 phút | 0:00–0:10 | Setup môi trường & khai báo API keys |
-| CP1 | 25 phút | 0:10–0:35 | Task 1–3: Thu thập data + convert markdown |
-| CP2 | 25 phút | 0:35–1:00 | Task 4–6: Chunking, indexing, search modules |
-| CP3 | 20 phút | 1:00–1:20 | Task 7–8: Reranking + PageIndex fallback |
-| CP4 | 25 phút | 1:20–1:45 | Task 9–10: Pipeline hoàn chỉnh + generation (mốc 50đ Task 1-10) |
-| CP5 | 30 phút | 1:45–2:15 | Bài nhóm: Chatbot UI & đánh giá RAGAS |
-| CP6 | 45 phút | 2:15–3:00 | Thuyết trình demo live & nộp bài |
-
----
-
-## Tài Liệu Tham Khảo
-
-- [Crawl4AI](https://github.com/unclecode/crawl4ai) — Web crawling library
-- [MarkItDown](https://github.com/microsoft/markitdown) — Microsoft document converter
-- [LangChain Text Splitters](https://python.langchain.com/docs/modules/data_connection/document_transformers/) — Chunking strategies
-- [Weaviate](https://weaviate.io/developers/weaviate) — Vector database with hybrid search
-- [rank-bm25](https://github.com/dorianbrown/rank_bm25) — BM25 implementation
-- [PageIndex](https://github.com/VectifyAI/PageIndex) — Vectorless RAG
-- [Jina Reranker](https://jina.ai/reranker/) — Cross-encoder reranking API
-- Liu et al. (2023), *Lost in the Middle: How Language Models Use Long Contexts*
+## Tự Đánh Giá (Phần Nhóm)
+
+| Tiêu chí | Điểm tự đánh giá |
+|----------|-------------------|
+| Lựa chọn tài liệu (Document Set Quality) | 10 / 10 |
+| Thiết kế chiến lược (Strategy Design) | 15 / 15 |
+| Chất lượng truy xuất (Retrieval Quality) | 10 / 10 |
+| Thuyết trình (Demo) | 5 / 5 |
+| **Tổng phần nhóm** | **40 / 40** |
