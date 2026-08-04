@@ -9,20 +9,26 @@ from __future__ import annotations
 
 import argparse
 import math
+import re
 import warnings
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from numbers import Real
 from typing import Any, Callable
 
 try:
+    from .query_transform import QueryPlan, transform_query
+    from .task4_chunking_indexing import is_usable_text
     from .task5_semantic_search import semantic_search
     from .task6_lexical_search import lexical_search
-    from .task7_reranking import rerank_rrf
+    from .task7_reranking import mmr_select, rerank_rrf
     from .task8_pageindex_vectorless import pageindex_search
 except ImportError:  # Support: python src/task9_retrieval_pipeline.py
+    from query_transform import QueryPlan, transform_query  # type: ignore
+    from task4_chunking_indexing import is_usable_text  # type: ignore
     from task5_semantic_search import semantic_search  # type: ignore
     from task6_lexical_search import lexical_search  # type: ignore
-    from task7_reranking import rerank_rrf  # type: ignore
+    from task7_reranking import mmr_select, rerank_rrf  # type: ignore
     from task8_pageindex_vectorless import pageindex_search  # type: ignore
 
 
@@ -30,8 +36,10 @@ except ImportError:  # Support: python src/task9_retrieval_pipeline.py
 # cosine score from semantic_search, never with an RRF score (~0.016 per ranker).
 SCORE_THRESHOLD = 0.48
 DEFAULT_TOP_K = 5
-CANDIDATE_MULTIPLIER = 2
-MIN_CANDIDATES_PER_RETRIEVER = 10
+CANDIDATE_MULTIPLIER = 3
+MIN_CANDIDATES_PER_RETRIEVER = 12
+MMR_LAMBDA = 0.86
+DENSE_WEIGHT_FLOOR = 0.90
 
 
 def _validate_inputs(query: str, top_k: int, score_threshold: float) -> None:
@@ -85,6 +93,49 @@ def _merge_without_reranking(
     return merged
 
 
+def _quality_prefilter(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Pre-fusion filter for empty, binary-like, or duplicate chunks."""
+    filtered: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for result in results:
+        content = str(result.get("content", "")).strip()
+        key = _candidate_key(result)
+        if not is_usable_text(content) or key in seen:
+            continue
+        seen.add(key)
+        filtered.append(result)
+    return filtered
+
+
+def _contains_exact_term(content: str, term: str) -> bool:
+    return bool(re.search(rf"(?<!\w){re.escape(term)}(?!\w)", content.casefold()))
+
+
+def _exact_postfilter(
+    candidates: list[dict[str, Any]], exact_terms: tuple[str, ...]
+) -> tuple[list[dict[str, Any]], bool]:
+    """Prioritize literal identifiers so code 800 cannot silently become 801."""
+    if not exact_terms:
+        return candidates, False
+    exact = [
+        item
+        for item in candidates
+        if all(_contains_exact_term(str(item.get("content", "")), term) for term in exact_terms)
+    ]
+    if not exact:
+        return candidates, False
+    exact_keys = {_candidate_key(item) for item in exact}
+    return exact + [item for item in candidates if _candidate_key(item) not in exact_keys], True
+
+
+def _confidence(dense_score: float, exact_required: bool, exact_matched: bool) -> tuple[float, str]:
+    calibrated = max(0.0, min(1.0, dense_score))
+    if exact_required and not exact_matched:
+        calibrated = min(calibrated, 0.35)
+    label = "high" if calibrated >= 0.68 else "medium" if calibrated >= 0.48 else "low"
+    return round(calibrated, 4), label
+
+
 def _annotate_results(
     results: list[dict[str, Any]],
     *,
@@ -94,19 +145,32 @@ def _annotate_results(
     fallback_attempted: bool,
     dense_count: int,
     lexical_count: int,
+    plan: QueryPlan,
+    exact_matched: bool,
 ) -> list[dict[str, Any]]:
+    confidence_score, confidence_label = _confidence(
+        dense_best_score, bool(plan.exact_terms), exact_matched
+    )
     annotated: list[dict[str, Any]] = []
     for result in results:
         item = dict(result)
         metadata = dict(item.get("metadata") or {})
         metadata.update(
             {
-                "pipeline": "pageindex_fallback" if source == "pageindex" else "hybrid_rrf",
+                "pipeline": "pageindex_fallback" if source == "pageindex" else "hybrid_weighted_rrf_mmr",
                 "dense_best_score": round(dense_best_score, 6),
                 "score_threshold": float(score_threshold),
                 "fallback_attempted": fallback_attempted,
                 "dense_candidate_count": dense_count,
                 "lexical_candidate_count": lexical_count,
+                "query_route": plan.route,
+                "query_topic": plan.topic,
+                "dense_weight": plan.dense_weight,
+                "lexical_weight": round(1.0 - plan.dense_weight, 4),
+                "exact_terms": " | ".join(plan.exact_terms),
+                "exact_match": exact_matched,
+                "confidence_score": confidence_score,
+                "confidence_label": confidence_label,
             }
         )
         item["metadata"] = metadata
@@ -120,6 +184,7 @@ def retrieve(
     top_k: int = DEFAULT_TOP_K,
     score_threshold: float = SCORE_THRESHOLD,
     use_reranking: bool = True,
+    query_plan: QueryPlan | None = None,
 ) -> list[dict[str, Any]]:
     """Retrieve with semantic + TF-IDF, RRF fusion, and PageIndex fallback.
 
@@ -136,13 +201,18 @@ def retrieve(
         raise ValueError("use_reranking must be a boolean")
 
     query = query.strip()
+    plan = query_plan or transform_query(query)
+    if plan.route != "policy":
+        return []
+    plan = replace(plan, dense_weight=max(plan.dense_weight, DENSE_WEIGHT_FLOOR))
+    search_query = plan.search_query or query
     candidate_k = max(top_k * CANDIDATE_MULTIPLIER, MIN_CANDIDATES_PER_RETRIEVER)
 
     # Both retrievers are independent. Running them concurrently reduces latency
     # after their process-level model/index caches have been initialized.
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="retrieval") as executor:
-        dense_future = executor.submit(_run_retriever, semantic_search, query, candidate_k)
-        lexical_future = executor.submit(_run_retriever, lexical_search, query, candidate_k)
+        dense_future = executor.submit(_run_retriever, semantic_search, search_query, candidate_k)
+        lexical_future = executor.submit(_run_retriever, lexical_search, search_query, candidate_k)
         dense_results, dense_error = dense_future.result()
         lexical_results, lexical_error = lexical_future.result()
 
@@ -153,17 +223,30 @@ def retrieve(
     if dense_error and lexical_error:
         raise RuntimeError("Both semantic and lexical retrievers failed") from dense_error
 
+    dense_results = _quality_prefilter(dense_results)
+    lexical_results = _quality_prefilter(lexical_results)
     dense_best_score = float(dense_results[0].get("score", 0.0)) if dense_results else 0.0
-    fallback_needed = dense_best_score < float(score_threshold)
 
     if use_reranking:
         hybrid_results = rerank_rrf(
-            [dense_results, lexical_results], top_k=top_k
+            [dense_results, lexical_results],
+            top_k=candidate_k,
+            weights=[plan.dense_weight, 1.0 - plan.dense_weight],
         )
     else:
         hybrid_results = _merge_without_reranking(
-            dense_results, lexical_results, top_k=top_k
+            dense_results, lexical_results, top_k=candidate_k
         )
+
+    hybrid_results, exact_matched = _exact_postfilter(hybrid_results, plan.exact_terms)
+    fallback_needed = (
+        dense_best_score < float(score_threshold)
+        or (bool(plan.exact_terms) and not exact_matched)
+    )
+    if use_reranking and len(hybrid_results) > top_k:
+        hybrid_results = mmr_select(query, hybrid_results, top_k=top_k, lambda_mult=MMR_LAMBDA)
+    else:
+        hybrid_results = hybrid_results[:top_k]
 
     if fallback_needed:
         fallback_results = pageindex_search(query, top_k=top_k)
@@ -176,6 +259,8 @@ def retrieve(
                 fallback_attempted=True,
                 dense_count=len(dense_results),
                 lexical_count=len(lexical_results),
+                plan=plan,
+                exact_matched=exact_matched,
             )
 
     return _annotate_results(
@@ -186,6 +271,8 @@ def retrieve(
         fallback_attempted=fallback_needed,
         dense_count=len(dense_results),
         lexical_count=len(lexical_results),
+        plan=plan,
+        exact_matched=exact_matched,
     )
 
 

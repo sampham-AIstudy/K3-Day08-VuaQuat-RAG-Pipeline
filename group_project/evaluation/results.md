@@ -1,7 +1,7 @@
 # RAG Evaluation Results
 
-- Generated: 2026-08-04T04:32:55.685471+00:00
-- Dataset: 20 VinUni golden questions
+- Generated: 2026-08-04T08:10:35.529955+00:00
+- Dataset: 32 VinUni golden questions
 - Judge: `local` (deterministic proxy metrics)
 - Generation: `extractive`
 - Retrieval depth: `top_k=5`
@@ -10,28 +10,29 @@
 
 | Config | Faithfulness | Answer Relevance | Context Recall | Context Precision | Average |
 |---|---:|---:|---:|---:|---:|
-| `hybrid_rrf` | 1.000 | 0.373 | 0.599 | 0.558 | **0.633** |
-| `dense_only` | 1.000 | 0.201 | 0.667 | 0.638 | **0.626** |
+| `hybrid_rrf` | 0.958 | 0.455 | 0.729 | 0.675 | **0.704** |
+| `dense_only` | 1.000 | 0.443 | 0.737 | 0.675 | **0.714** |
 
 ## A/B Comparison
 
 - **Config A - `hybrid_rrf`:** semantic retrieval + TF-IDF lexical retrieval, then RRF fusion.
 - **Config B - `dense_only`:** semantic cosine retrieval only, without lexical fusion.
-- **Result:** `hybrid_rrf` has the higher aggregate score in this run.
+- **Result:** `dense_only` has the higher aggregate score in this run.
 
 RRF is compared through retrieval quality metrics rather than raw RRF scores because RRF scores encode rank, not calibrated relevance.
+Router robustness accuracy on conversational, out-of-scope, and safety cases: **1.000**.
 
 ## Worst Performers
 
-Bottom five records from `hybrid_rrf`, sorted by mean metric score:
+Bottom five records from `dense_only`, sorted by mean metric score:
 
 | # | Question | Faithfulness | Relevance | Recall | Precision | Likely failure stage |
 |---:|---|---:|---:|---:|---:|---|
-| 1 | Sinh viên tải bảng điểm không chính thức ở đâu và có thể chứng thực bản đó không? | 1.000 | 0.385 | 0.100 | 0.000 | retrieval: `context_precision` |
-| 2 | Học phí của sinh viên có thay đổi trong quá trình học hoặc thời gian bảo lưu không? | 1.000 | 0.455 | 0.092 | 0.000 | retrieval: `context_precision` |
-| 3 | Phí yêu cầu mỗi bản bảng điểm hoặc giấy xác nhận tiêu chuẩn là bao nhiêu? | 1.000 | 0.286 | 0.357 | 0.000 | retrieval: `context_precision` |
-| 4 | Học bổng Vinschool-VinUni 5% có yêu cầu gia hạn hằng năm không? | 1.000 | 0.455 | 0.237 | 0.000 | retrieval: `context_precision` |
-| 5 | Năm 2026, khi nào có giấy chứng nhận tốt nghiệp tạm thời và khi nào nhận bộ hồ sơ bằng chính thức? | 1.000 | 0.583 | 0.143 | 0.000 | retrieval: `context_precision` |
+| 1 | Phí yêu cầu mỗi bản bảng điểm hoặc giấy xác nhận tiêu chuẩn là bao nhiêu? | 1.000 | 0.012 | 0.189 | 0.000 | retrieval: `context_precision` |
+| 2 | Sinh viên tải bảng điểm không chính thức ở đâu và có thể chứng thực bản đó không? | 1.000 | 0.538 | 0.200 | 0.000 | retrieval: `context_precision` |
+| 3 | Cổng đăng ký học phần Spring 2026 mở vào thời điểm nào? | 1.000 | 0.100 | 0.507 | 0.200 | generation: `answer_relevance` |
+| 4 | Phí giữ học bổng hoặc hỗ trợ tài chính là bao nhiêu và có được hoàn lại không? | 1.000 | 0.037 | 0.464 | 0.333 | generation: `answer_relevance` |
+| 5 | Mã lỗi 800 trên SIS được xử lý thế nào? | 1.000 | 0.500 | 0.400 | 0.000 | retrieval: `context_precision` |
 
 ## Recommendations
 

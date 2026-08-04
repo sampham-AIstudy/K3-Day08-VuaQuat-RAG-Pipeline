@@ -5,25 +5,26 @@ Run from the repository root:
     python app.py
 
 The browser UI is plain HTML/CSS/JavaScript. Retrieval and generation are
-provided by Task 9 and Task 10; conversation state is kept per browser session.
+provided by Task 9 and Task 10; conversation history is persisted in SQLite.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import sqlite3
 import threading
 import time
 import uuid
-from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, Response, jsonify, render_template, request, stream_with_context
 
-from src.task10_generation import generate_with_citation
+from src.task10_generation import generate_with_citation, get_llm_client
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -31,12 +32,9 @@ WEB_ROOT = PROJECT_ROOT / "group_project" / "web"
 load_dotenv(PROJECT_ROOT / ".env")
 
 MAX_MESSAGE_LENGTH = 2_000
-MAX_SESSIONS = 200
 MAX_TURNS_PER_SESSION = 100
-SESSION_TTL_SECONDS = 6 * 60 * 60
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
-MONGODB_DATABASE = os.getenv("MONGODB_DATABASE", "vinuni_rag").strip() or "vinuni_rag"
-MONGODB_COLLECTION = os.getenv("MONGODB_COLLECTION", "chat_sessions").strip() or "chat_sessions"
+CHAT_HISTORY_DB = os.getenv("CHAT_HISTORY_DB", "data/chat_history.sqlite3").strip()
 
 app = Flask(
     __name__,
@@ -55,147 +53,124 @@ def add_utf8_charset(response):
     return response
 
 
-class ConversationStore:
-    """Bounded RAM cache and fallback conversation store."""
+class SQLiteConversationStore:
+    """Persistent local conversation history backed by SQLite."""
 
-    backend_name = "memory"
-    persistent = False
-    configured = False
+    backend_name = "sqlite"
+    persistent = True
+    configured = True
     available = True
     error_type: str | None = None
 
-    def __init__(self) -> None:
-        self._sessions: OrderedDict[str, dict[str, Any]] = OrderedDict()
+    def __init__(self, database: str | Path) -> None:
         self._lock = threading.RLock()
-
-    def _prune(self) -> None:
-        now = time.time()
-        expired = [
-            session_id
-            for session_id, session in self._sessions.items()
-            if now - session["updated_at"] > SESSION_TTL_SECONDS
-        ]
-        for session_id in expired:
-            self._sessions.pop(session_id, None)
-        while len(self._sessions) > MAX_SESSIONS:
-            self._sessions.popitem(last=False)
-
-    def get(self, session_id: str) -> list[dict[str, Any]]:
+        database_text = str(database)
+        if database_text != ":memory:":
+            database_path = Path(database_text)
+            database_path.parent.mkdir(parents=True, exist_ok=True)
+            database_text = str(database_path)
+        self.database_path = database_text
+        self._connection = sqlite3.connect(
+            database_text,
+            timeout=10.0,
+            check_same_thread=False,
+        )
+        self._connection.row_factory = sqlite3.Row
         with self._lock:
-            self._prune()
-            session = self._sessions.get(session_id)
-            if not session:
-                return []
-            session["updated_at"] = time.time()
-            self._sessions.move_to_end(session_id)
-            return [dict(message) for message in session["messages"]]
+            self._connection.execute("PRAGMA foreign_keys = ON")
+            if database_text != ":memory:":
+                self._connection.execute("PRAGMA journal_mode = WAL")
+            self._connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS conversations (
+                    session_id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
 
-    def append_turn(
-        self,
-        session_id: str,
-        user_message: str,
-        assistant_message: str,
-        sources: list[dict[str, Any]],
-    ) -> bool:
-        with self._lock:
-            session = self._sessions.setdefault(
-                session_id, {"messages": [], "updated_at": time.time()}
+                CREATE TABLE IF NOT EXISTS messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+                    content TEXT NOT NULL,
+                    sources_json TEXT NOT NULL DEFAULT '[]',
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (session_id) REFERENCES conversations(session_id)
+                        ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_conversations_updated
+                    ON conversations(updated_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_messages_session
+                    ON messages(session_id, id);
+                """
             )
-            session["messages"].extend(
-                [
-                    {"role": "user", "content": user_message},
-                    {
-                        "role": "assistant",
-                        "content": assistant_message,
-                        "sources": sources,
-                    },
-                ]
-            )
-            session["messages"] = session["messages"][-MAX_TURNS_PER_SESSION * 2 :]
-            session["updated_at"] = time.time()
-            self._sessions.move_to_end(session_id)
-            self._prune()
-            return False
+            self._connection.commit()
 
-    def replace(self, session_id: str, messages: list[dict[str, Any]]) -> None:
-        """Hydrate one session from persistent storage."""
-        with self._lock:
-            self._sessions[session_id] = {
-                "messages": [dict(message) for message in messages][
-                    -MAX_TURNS_PER_SESSION * 2 :
-                ],
-                "updated_at": time.time(),
-            }
-            self._sessions.move_to_end(session_id)
-            self._prune()
+    @staticmethod
+    def _now() -> str:
+        return datetime.now(timezone.utc).isoformat()
 
-    def clear(self, session_id: str) -> None:
-        with self._lock:
-            self._sessions.pop(session_id, None)
+    @staticmethod
+    def _title(message: str) -> str:
+        normalized = " ".join(message.split()).strip()
+        if len(normalized) <= 64:
+            return normalized or "Cuộc trò chuyện mới"
+        return normalized[:61].rstrip() + "..."
 
-
-class MongoConversationStore:
-    """MongoDB Atlas persistence with a process-local read-through cache."""
-
-    backend_name = "mongodb_atlas"
-    persistent = True
-    configured = True
-
-    def __init__(self, uri: str, database: str, collection: str) -> None:
+    @staticmethod
+    def _load_json(value: str, fallback: Any) -> Any:
         try:
-            from pymongo import ASCENDING, MongoClient
-        except ImportError as exc:
-            raise RuntimeError(
-                "Missing pymongo. Install with: pip install 'pymongo[srv]>=4.8,<5'"
-            ) from exc
-
-        self._cache = ConversationStore()
-        self._hydrated: set[str] = set()
-        self._lock = threading.RLock()
-        self.available = False
-        self.error_type: str | None = None
-        self._client = MongoClient(
-            uri,
-            appname="VinUniRAGLocal",
-            serverSelectionTimeoutMS=5_000,
-            connectTimeoutMS=5_000,
-            socketTimeoutMS=8_000,
-            retryWrites=True,
-        )
-        self._client.admin.command("ping")
-        self._collection = self._client[database][collection]
-        self._collection.create_index(
-            [("session_id", ASCENDING)], unique=True, name="session_id_unique"
-        )
-        self._collection.create_index(
-            [("updated_at", ASCENDING)], name="updated_at_lookup"
-        )
-        self.available = True
-
-    def _record_error(self, exc: Exception) -> None:
-        self.available = False
-        self.error_type = type(exc).__name__
-        app.logger.warning("MongoDB Atlas operation failed: %s", self.error_type)
+            parsed = json.loads(value)
+        except (TypeError, ValueError):
+            return fallback
+        return parsed
 
     def get(self, session_id: str) -> list[dict[str, Any]]:
         with self._lock:
-            if session_id in self._hydrated:
-                return self._cache.get(session_id)
-            try:
-                document = self._collection.find_one(
-                    {"session_id": session_id}, {"_id": 0, "messages": 1}
-                )
-                messages = list((document or {}).get("messages") or [])
-                self._cache.replace(session_id, messages)
-                self._hydrated.add(session_id)
-                self.available = True
-                self.error_type = None
-                return self._cache.get(session_id)
-            except Exception as exc:
-                self._record_error(exc)
-                # Keep the local experience usable during a brief Atlas outage.
-                self._hydrated.add(session_id)
-                return self._cache.get(session_id)
+            rows = self._connection.execute(
+                """
+                SELECT role, content, sources_json, metadata_json, created_at
+                FROM messages
+                WHERE session_id = ?
+                ORDER BY id ASC
+                """,
+                (session_id,),
+            ).fetchall()
+        messages: list[dict[str, Any]] = []
+        for row in rows:
+            item: dict[str, Any] = {
+                "role": row["role"],
+                "content": row["content"],
+                "created_at": row["created_at"],
+            }
+            sources = self._load_json(row["sources_json"], [])
+            metadata = self._load_json(row["metadata_json"], {})
+            if isinstance(sources, list) and sources:
+                item["sources"] = sources
+            if isinstance(metadata, dict):
+                item.update(metadata)
+            messages.append(item)
+        return messages
+
+    def list_sessions(self, limit: int = 100) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(int(limit), 200))
+        with self._lock:
+            rows = self._connection.execute(
+                """
+                SELECT c.session_id, c.title, c.created_at, c.updated_at,
+                       COUNT(m.id) AS message_count
+                FROM conversations AS c
+                LEFT JOIN messages AS m ON m.session_id = c.session_id
+                GROUP BY c.session_id
+                ORDER BY c.updated_at DESC
+                LIMIT ?
+                """,
+                (safe_limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def append_turn(
         self,
@@ -203,81 +178,101 @@ class MongoConversationStore:
         user_message: str,
         assistant_message: str,
         sources: list[dict[str, Any]],
+        metadata: dict[str, Any] | None = None,
     ) -> bool:
+        now = self._now()
         with self._lock:
-            if session_id not in self._hydrated:
-                self.get(session_id)
-            self._cache.append_turn(
-                session_id, user_message, assistant_message, sources
+            self._connection.execute(
+                """
+                INSERT INTO conversations(session_id, title, created_at, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET updated_at = excluded.updated_at
+                """,
+                (session_id, self._title(user_message), now, now),
             )
-            turn = [
-                {"role": "user", "content": user_message},
-                {
-                    "role": "assistant",
-                    "content": assistant_message,
-                    "sources": sources,
-                },
-            ]
-            now = datetime.now(timezone.utc)
-            try:
-                self._collection.update_one(
-                    {"session_id": session_id},
-                    {
-                        "$set": {"session_id": session_id, "updated_at": now},
-                        "$setOnInsert": {"created_at": now},
-                        "$push": {
-                            "messages": {
-                                "$each": turn,
-                                "$slice": -(MAX_TURNS_PER_SESSION * 2),
-                            }
-                        },
-                    },
-                    upsert=True,
+            self._connection.executemany(
+                """
+                INSERT INTO messages(
+                    session_id, role, content, sources_json, metadata_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (session_id, "user", user_message, "[]", "{}", now),
+                    (
+                        session_id,
+                        "assistant",
+                        assistant_message,
+                        json.dumps(sources, ensure_ascii=False),
+                        json.dumps(metadata or {}, ensure_ascii=False),
+                        now,
+                    ),
+                ],
+            )
+            self._connection.execute(
+                """
+                DELETE FROM messages
+                WHERE session_id = ? AND id NOT IN (
+                    SELECT id FROM messages
+                    WHERE session_id = ?
+                    ORDER BY id DESC
+                    LIMIT ?
                 )
-                self.available = True
-                self.error_type = None
-                return True
-            except Exception as exc:
-                self._record_error(exc)
-                return False
+                """,
+                (session_id, session_id, MAX_TURNS_PER_SESSION * 2),
+            )
+            self._connection.commit()
+        return True
 
     def clear(self, session_id: str) -> None:
         with self._lock:
-            self._cache.clear(session_id)
-            self._hydrated.discard(session_id)
-            try:
-                self._collection.delete_one({"session_id": session_id})
-                self.available = True
-                self.error_type = None
-            except Exception as exc:
-                self._record_error(exc)
+            self._connection.execute(
+                "DELETE FROM conversations WHERE session_id = ?", (session_id,)
+            )
+            self._connection.commit()
 
 
-def _build_conversation_store() -> ConversationStore | MongoConversationStore:
-    uri = os.getenv("MONGODB_URI", "").strip()
-    disabled = os.getenv("MONGODB_DISABLE", "").strip().casefold() in {
-        "1",
-        "true",
-        "yes",
-    }
-    if not uri or disabled:
-        store = ConversationStore()
-        store.configured = bool(uri)
-        return store
-    try:
-        return MongoConversationStore(uri, MONGODB_DATABASE, MONGODB_COLLECTION)
-    except Exception as exc:
-        # Do not log the URI because it may contain database credentials.
-        app.logger.warning("MongoDB Atlas unavailable at startup: %s", type(exc).__name__)
-        store = ConversationStore()
-        store.configured = True
-        store.available = False
-        store.error_type = type(exc).__name__
-        return store
+def _conversation_database() -> str | Path:
+    if CHAT_HISTORY_DB == ":memory:":
+        return CHAT_HISTORY_DB
+    path = Path(CHAT_HISTORY_DB or "data/chat_history.sqlite3")
+    return path if path.is_absolute() else PROJECT_ROOT / path
 
 
-conversations = _build_conversation_store()
+conversations = SQLiteConversationStore(_conversation_database())
 pipeline_lock = threading.RLock()
+
+
+def warmup_rag_pipeline() -> dict[str, Any]:
+    """Load local retrieval resources before the HTTP server accepts traffic."""
+    from src.task5_semantic_search import semantic_search
+    from src.task6_lexical_search import get_tfidf_index
+
+    started_at = time.perf_counter()
+    print("[startup] Loading embedding model and Chroma index...", flush=True)
+    dense_results = semantic_search("VinUniversity academic policy", top_k=1)
+    if not dense_results:
+        raise RuntimeError("RAG warm-up found no result in the Chroma index")
+
+    print("[startup] Loading TF-IDF lexical index...", flush=True)
+    lexical_index = get_tfidf_index()
+    if lexical_index.document_count <= 0:
+        raise RuntimeError("RAG warm-up produced an empty TF-IDF index")
+
+    # This validates the key/config and creates the reusable HTTP client only;
+    # it does not send a request to Gemini or consume model quota.
+    get_llm_client()
+    elapsed = round(time.perf_counter() - started_at, 2)
+    summary = {
+        "dense_ready": True,
+        "lexical_documents": lexical_index.document_count,
+        "elapsed_seconds": elapsed,
+    }
+    print(
+        f"[startup] RAG ready: {lexical_index.document_count} chunks "
+        f"({elapsed:.2f}s).",
+        flush=True,
+    )
+    return summary
 
 
 def _session_id(payload: dict[str, Any] | None = None) -> str:
@@ -337,8 +332,7 @@ def health():
             "status": "ok" if index_ready and storage_ready else "degraded",
             "index_ready": index_ready,
             "llm_configured": bool(
-                os.getenv("OPENROUTER_API_KEY", "").strip()
-                or os.getenv("OPENAI_API_KEY", "").strip()
+                os.getenv("GEMINI_API_KEY", "").strip()
             ),
             "storage_backend": conversations.backend_name,
             "storage_configured": conversations.configured,
@@ -355,6 +349,11 @@ def history():
     return jsonify({"session_id": session_id, "messages": conversations.get(session_id)})
 
 
+@app.get("/api/sessions")
+def list_sessions():
+    return jsonify({"sessions": conversations.list_sessions()})
+
+
 @app.delete("/api/session/<session_id>")
 def clear_session(session_id: str):
     if not SESSION_ID_RE.fullmatch(session_id):
@@ -363,22 +362,21 @@ def clear_session(session_id: str):
     return jsonify({"status": "cleared", "session_id": session_id})
 
 
-@app.post("/api/chat")
-def chat():
-    payload = request.get_json(silent=True)
+def _execute_chat(payload: Any) -> tuple[dict[str, Any], int]:
+    """Validate and execute one turn for both JSON and streaming endpoints."""
     if not isinstance(payload, dict):
-        return jsonify({"error": "Body phải là JSON object"}), 400
+        return {"error": "Body phải là JSON object"}, 400
 
     message = payload.get("message")
     if not isinstance(message, str) or not message.strip():
-        return jsonify({"error": "Câu hỏi không được để trống"}), 400
+        return {"error": "Câu hỏi không được để trống"}, 400
     message = message.strip()
     if len(message) > MAX_MESSAGE_LENGTH:
-        return jsonify({"error": f"Câu hỏi tối đa {MAX_MESSAGE_LENGTH} ký tự"}), 400
+        return {"error": f"Câu hỏi tối đa {MAX_MESSAGE_LENGTH} ký tự"}, 400
 
     top_k = payload.get("top_k", 5)
     if isinstance(top_k, bool) or not isinstance(top_k, int) or not 3 <= top_k <= 10:
-        return jsonify({"error": "top_k phải là số nguyên từ 3 đến 10"}), 400
+        return {"error": "top_k phải là số nguyên từ 3 đến 10"}, 400
 
     session_id = _session_id(payload)
     prior_messages = conversations.get(session_id)
@@ -397,24 +395,80 @@ def chat():
             )
     except Exception as exc:
         app.logger.exception("RAG pipeline failed")
-        return jsonify({"error": f"Pipeline tạm thời không khả dụng: {type(exc).__name__}"}), 500
+        return {"error": f"Pipeline tạm thời không khả dụng: {type(exc).__name__}"}, 500
 
     answer = str(result.get("answer") or "Không tìm thấy câu trả lời phù hợp.")
     sources = _serialize_sources(result.get("sources") or [])
+    confidence = result.get("confidence") or {"score": 0.0, "label": "low"}
+    generation_notice = result.get("generation_notice")
     history_persisted = conversations.append_turn(
-        session_id, message, answer, sources
-    )
-    return jsonify(
+        session_id,
+        message,
+        answer,
+        sources,
         {
-            "session_id": session_id,
-            "answer": answer,
-            "sources": sources,
-            "retrieval_source": result.get("retrieval_source", "none"),
+            "confidence": confidence,
+            "generation_notice": generation_notice,
             "generation_mode": result.get("generation_mode", "unknown"),
-            "resolved_query": result.get("resolved_query", message),
-            "history_backend": conversations.backend_name,
-            "history_persisted": history_persisted,
-        }
+        },
+    )
+    return {
+        "session_id": session_id,
+        "answer": answer,
+        "sources": sources,
+        "retrieval_source": result.get("retrieval_source", "none"),
+        "generation_mode": result.get("generation_mode", "unknown"),
+        "generation_notice": generation_notice,
+        "resolved_query": result.get("resolved_query", message),
+        "optimized_query": result.get("optimized_query", message),
+        "query_plan": result.get("query_plan") or {},
+        "confidence": confidence,
+        "history_backend": conversations.backend_name,
+        "history_persisted": history_persisted,
+    }, 200
+
+
+@app.post("/api/chat")
+def chat():
+    payload, status = _execute_chat(request.get_json(silent=True))
+    return jsonify(payload), status
+
+
+@app.post("/api/chat/stream")
+def chat_stream():
+    """Stream working states and the final answer as newline-delimited JSON."""
+    request_payload = request.get_json(silent=True)
+
+    @stream_with_context
+    def generate():
+        yield json.dumps(
+            {"type": "status", "message": "Đang phân tích ý định và tối ưu truy vấn..."},
+            ensure_ascii=False,
+        ) + "\n"
+        payload, status = _execute_chat(request_payload)
+        if status != 200:
+            yield json.dumps({"type": "error", **payload}, ensure_ascii=False) + "\n"
+            return
+
+        route = (payload.get("query_plan") or {}).get("route", "policy")
+        next_status = (
+            "Đang chuẩn bị câu trả lời..."
+            if route != "policy"
+            else "Đã hybrid search, lọc nhiễu và sắp xếp nguồn..."
+        )
+        yield json.dumps({"type": "status", "message": next_status}, ensure_ascii=False) + "\n"
+        answer = str(payload.pop("answer", ""))
+        for start in range(0, len(answer), 48):
+            yield json.dumps(
+                {"type": "answer_delta", "text": answer[start : start + 48]},
+                ensure_ascii=False,
+            ) + "\n"
+        yield json.dumps({"type": "done", **payload}, ensure_ascii=False) + "\n"
+
+    return Response(
+        generate(),
+        mimetype="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
 
@@ -426,4 +480,6 @@ def request_too_large(_error):
 if __name__ == "__main__":
     host = os.getenv("RAG_HOST", "127.0.0.1")
     port = int(os.getenv("RAG_PORT", "8000"))
+    if os.getenv("RAG_WARMUP", "true").strip().casefold() not in {"0", "false", "no"}:
+        warmup_rag_pipeline()
     app.run(host=host, port=port, debug=False, threaded=True)

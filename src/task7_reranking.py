@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import re
 from numbers import Real
 from typing import Any
 
@@ -63,6 +64,7 @@ def rerank_rrf(
     ranked_lists: list[list[dict[str, Any]]],
     top_k: int = 5,
     k: int = RRF_K,
+    weights: list[float] | None = None,
 ) -> list[dict[str, Any]]:
     """Fuse multiple ranked candidate lists using one-based RRF ranks.
 
@@ -83,6 +85,12 @@ def rerank_rrf(
         raise TypeError("ranked_lists must be a list of ranked lists")
     if not ranked_lists:
         return []
+    if weights is None:
+        weights = [1.0] * len(ranked_lists)
+    if len(weights) != len(ranked_lists):
+        raise ValueError("weights must have one value per ranked list")
+    if any(not isinstance(weight, Real) or isinstance(weight, bool) or weight < 0 for weight in weights):
+        raise ValueError("weights must be non-negative numbers")
 
     fused: dict[str, dict[str, Any]] = {}
     first_seen_counter = 0
@@ -101,7 +109,7 @@ def rerank_rrf(
                 continue
             seen_in_list.add(key)
 
-            contribution = 1.0 / (k + rank)
+            contribution = float(weights[list_index]) / (k + rank)
             if key not in fused:
                 base_candidate = dict(candidate)
                 base_candidate["metadata"] = dict(candidate.get("metadata") or {})
@@ -124,6 +132,7 @@ def rerank_rrf(
                 {
                     "ranker_index": list_index,
                     "rank": rank,
+                    "weight": float(weights[list_index]),
                     "contribution": contribution,
                 }
             )
@@ -160,6 +169,68 @@ def rerank_rrf(
                 "rrf_contributions": record["contributions"],
             }
         )
+        results.append(item)
+    return results
+
+
+_WORD_RE = re.compile(r"(?u)\b\w+\b")
+
+
+def _word_set(text: str) -> set[str]:
+    return set(_WORD_RE.findall(text.casefold()))
+
+
+def _jaccard(left: set[str], right: set[str]) -> float:
+    if not left or not right:
+        return 0.0
+    return len(left & right) / len(left | right)
+
+
+def mmr_select(
+    query: str,
+    candidates: list[dict[str, Any]],
+    top_k: int = 5,
+    lambda_mult: float = 0.78,
+) -> list[dict[str, Any]]:
+    """Select relevant but non-redundant chunks with lightweight lexical MMR.
+
+    RRF determines relevance first. MMR is deliberately a post-processing step:
+    it penalizes candidates whose token sets duplicate an already selected chunk,
+    improving source coverage without loading another neural model.
+    """
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("query must be a non-empty string")
+    _validate_positive_integer(top_k, "top_k")
+    if not 0.0 <= float(lambda_mult) <= 1.0:
+        raise ValueError("lambda_mult must be in [0, 1]")
+    if not candidates:
+        return []
+
+    validated = [_validate_candidate(item, f"candidates[{i}]") for i, item in enumerate(candidates)]
+    raw_scores = [float(item.get("score", 0.0)) for item in validated]
+    low, high = min(raw_scores), max(raw_scores)
+    relevance = [1.0 if high == low else (score - low) / (high - low) for score in raw_scores]
+    token_sets = [_word_set(str(item["content"])) for item in validated]
+    remaining = list(range(len(validated)))
+    selected: list[int] = []
+
+    while remaining and len(selected) < top_k:
+        def mmr_score(index: int) -> tuple[float, float, int]:
+            redundancy = max((_jaccard(token_sets[index], token_sets[chosen]) for chosen in selected), default=0.0)
+            value = float(lambda_mult) * relevance[index] - (1.0 - float(lambda_mult)) * redundancy
+            return value, relevance[index], -index
+
+        winner = max(remaining, key=mmr_score)
+        selected.append(winner)
+        remaining.remove(winner)
+
+    results: list[dict[str, Any]] = []
+    for mmr_rank, index in enumerate(selected, start=1):
+        item = dict(validated[index])
+        metadata = dict(item.get("metadata") or {})
+        metadata["mmr_rank"] = mmr_rank
+        metadata["mmr_lambda"] = float(lambda_mult)
+        item["metadata"] = metadata
         results.append(item)
     return results
 

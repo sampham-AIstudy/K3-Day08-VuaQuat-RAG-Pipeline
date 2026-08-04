@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import unicodedata
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
@@ -24,13 +25,13 @@ STANDARDIZED_DIR = PROJECT_ROOT / "data" / "standardized"
 CHROMA_DIR = PROJECT_ROOT / "chroma_db"
 INDEX_MANIFEST_PATH = CHROMA_DIR / "index_manifest.json"
 
-# RecursiveCharacterTextSplitter is robust for this mixed corpus: it preserves
-# paragraphs and Markdown headings when possible, but still bounds long blocks.
-# 800 characters gives policy clauses enough context; a 100-character overlap
-# carries short definitions and conditions across chunk boundaries (~12.5%).
-CHUNKING_METHOD = "recursive_character"
-CHUNK_SIZE = 800
-CHUNK_OVERLAP = 100
+# Markdown headers establish the policy hierarchy first; recursive splitting then
+# bounds long sections.  Each chunk repeats its document/section path, while a
+# 150-character overlap preserves conditions that cross a boundary.  A 900-char
+# budget is enough for one policy clause and remains compact for reranking.
+CHUNKING_METHOD = "markdown_header_then_recursive_character"
+CHUNK_SIZE = 900
+CHUNK_OVERLAP = 150
 
 # paraphrase-multilingual-MiniLM-L12-v2 is a practical multilingual choice for
 # this Vietnamese-English corpus and a CPU-only local pipeline.  Its 384-d vectors
@@ -43,6 +44,7 @@ EMBEDDING_BATCH_SIZE = 32
 VECTOR_STORE = "chromadb"
 COLLECTION_NAME = "university_services_docs"
 INDEX_BATCH_SIZE = 1000
+NON_CONTENT_DIRECTORIES = {"manifests"}
 
 
 def _require_dependency(module_name: str, install_name: str | None = None):
@@ -70,6 +72,27 @@ def _first_markdown_heading(content: str, fallback: str) -> str:
     return fallback
 
 
+def is_usable_text(content: str) -> bool:
+    """Reject binary-like or badly decoded extraction output before indexing."""
+    if not isinstance(content, str) or len(content.strip()) < 40:
+        return False
+    length = len(content)
+    control_count = sum(
+        1
+        for char in content
+        if unicodedata.category(char).startswith("C") and char not in "\n\r\t"
+    )
+    corruption_count = content.count("\ufffd") + content.count("ï¿½")
+    readable_count = sum(
+        1 for char in content if char.isalnum() or char.isspace() or unicodedata.category(char).startswith("P")
+    )
+    return (
+        control_count / length <= 0.005
+        and corruption_count <= max(3, int(length * 0.003))
+        and readable_count / length >= 0.72
+    )
+
+
 def load_documents() -> list[dict[str, Any]]:
     """Load every non-empty ``.md`` file under ``data/standardized``.
 
@@ -83,11 +106,13 @@ def load_documents() -> list[dict[str, Any]]:
 
     documents: list[dict[str, Any]] = []
     for md_file in sorted(STANDARDIZED_DIR.rglob("*.md")):
+        relative_path = md_file.relative_to(STANDARDIZED_DIR).as_posix()
+        if Path(relative_path).parts[0].casefold() in NON_CONTENT_DIRECTORIES:
+            continue
         content = md_file.read_text(encoding="utf-8-sig").strip()
-        if not content:
+        if not content or not is_usable_text(content):
             continue
 
-        relative_path = md_file.relative_to(STANDARDIZED_DIR).as_posix()
         parts = Path(relative_path).parts
         doc_type = parts[0] if len(parts) > 1 else "other"
         content_hash = _sha256(content)
@@ -109,21 +134,28 @@ def load_documents() -> list[dict[str, Any]]:
 
 
 def chunk_documents(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Split documents with ``RecursiveCharacterTextSplitter``.
-
-    The separator order keeps Markdown sections and paragraphs together before
-    falling back to sentence, whitespace, and finally character boundaries.
-    Chunk IDs are deterministic, so an unchanged corpus produces stable IDs.
-    """
+    """Split by Markdown hierarchy, then recursively with contextual overlap."""
     try:
-        from langchain_text_splitters import RecursiveCharacterTextSplitter
+        from langchain_text_splitters import (
+            MarkdownHeaderTextSplitter,
+            RecursiveCharacterTextSplitter,
+        )
     except ImportError as exc:
         raise RuntimeError(
             "Missing dependency 'langchain-text-splitters'. Install it with: "
             "pip install langchain-text-splitters"
         ) from exc
 
-    splitter = RecursiveCharacterTextSplitter(
+    header_splitter = MarkdownHeaderTextSplitter(
+        headers_to_split_on=[
+            ("#", "heading_1"),
+            ("##", "heading_2"),
+            ("###", "heading_3"),
+            ("####", "heading_4"),
+        ],
+        strip_headers=False,
+    )
+    recursive_splitter = RecursiveCharacterTextSplitter(
         chunk_size=CHUNK_SIZE,
         chunk_overlap=CHUNK_OVERLAP,
         length_function=len,
@@ -139,8 +171,23 @@ def chunk_documents(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
 
         metadata = dict(document.get("metadata") or {})
-        splits = [text for text in splitter.split_text(content) if text.strip()]
-        for chunk_index, chunk_text in enumerate(splits):
+        section_documents = header_splitter.split_text(content)
+        contextual_splits: list[tuple[str, str]] = []
+        for section_document in section_documents:
+            heading_path = " > ".join(
+                str(section_document.metadata.get(key, "")).strip()
+                for key in ("heading_1", "heading_2", "heading_3", "heading_4")
+                if str(section_document.metadata.get(key, "")).strip()
+            )
+            context_lines = [f"Document: {metadata.get('title', 'Untitled')}"]
+            if heading_path:
+                context_lines.append(f"Section: {heading_path}")
+            contextual_text = "\n".join(context_lines) + "\n\n" + section_document.page_content.strip()
+            for split in recursive_splitter.split_text(contextual_text):
+                if split.strip() and is_usable_text(split):
+                    contextual_splits.append((split.strip(), heading_path))
+
+        for chunk_index, (chunk_text, heading_path) in enumerate(contextual_splits):
             source = str(metadata.get("source", "unknown"))
             chunk_id = _sha256(f"{source}\0{chunk_index}\0{chunk_text}")[:40]
             chunks.append(
@@ -151,8 +198,10 @@ def chunk_documents(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
                         **metadata,
                         "chunk_id": chunk_id,
                         "chunk_index": chunk_index,
-                        "chunk_count": len(splits),
+                        "chunk_count": len(contextual_splits),
                         "chunk_char_count": len(chunk_text),
+                        "section": heading_path,
+                        "quality_checked": True,
                     },
                 }
             )

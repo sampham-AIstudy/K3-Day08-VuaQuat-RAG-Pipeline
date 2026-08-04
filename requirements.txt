@@ -28,7 +28,6 @@ openai>=1.30.0
 # Group project - HTML web UI
 Flask>=3.0.0,<4.0.0
 gunicorn>=22.0.0,<24.0.0
-pymongo[srv]>=4.8.0,<5.0.0
 
 # Offline group evaluation uses scikit-learn already listed above.
 # Install requirements-eval.txt for the official RAGAS judge.

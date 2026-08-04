@@ -11,7 +11,7 @@ backend Flask chỉ đóng vai trò API và gọi lại pipeline Python hiện c
 - PageIndex fallback khi cosine tốt nhất thấp hơn ngưỡng.
 - Sinh câu trả lời có citation `[Nguồn: ...]` và xem toàn bộ source chunks.
 - Conversation memory theo session; câu hỏi tiếp nối được mở rộng từ lượt hỏi gần nhất.
-- MongoDB Atlas lưu lịch sử bền vững; RAM cache giữ hội thoại đang dùng phản hồi nhanh.
+- SQLite cục bộ lưu lịch sử bền vững và hiển thị lại các cuộc trò chuyện ở sidebar.
 - Có chế độ extractive fallback nếu LLM provider không khả dụng.
 - Golden dataset 20 câu và A/B evaluation `hybrid_rrf` với `dense_only`.
 
@@ -22,9 +22,7 @@ Browser (HTML/CSS/JS)
         |
         | POST /api/chat + session_id
         v
-Flask API local + bounded RAM conversation cache
-        |
-        +---- MongoDB Atlas (chat history only)
+Flask API local + SQLite conversation history
         |
         | current question + recent turns
         v
@@ -65,32 +63,31 @@ python app.py
 
 Mở `http://127.0.0.1:8000`. Có thể đổi địa chỉ bằng `RAG_HOST` và `RAG_PORT`.
 
-Đây là local web app: Flask, embedding model, Chroma và RAG đều chạy trên máy. Không
-cần deploy một public server; MongoDB Atlas chỉ được dùng để đồng bộ lịch sử chat.
+Đây là local web app: Flask, embedding model, Chroma, SQLite và RAG đều chạy trên máy.
+Không cần deploy một public server hoặc cấu hình database bên ngoài.
 
 Các biến môi trường tùy chọn trong `.env`:
 
 ```dotenv
-OPENROUTER_API_KEY=...
-LLM_MODEL=openai/gpt-4o-mini
+GEMINI_API_KEY=...
+LLM_MODEL=gemini-3.1-flash-lite
+LLM_MAX_ATTEMPTS=4
+LLM_RETRY_BASE_SECONDS=1
+LLM_MAX_OUTPUT_TOKENS=1024
 PAGEINDEX_API_KEY=...
-MONGODB_URI=mongodb+srv://<username>:<password>@<cluster>.mongodb.net/?retryWrites=true&w=majority
-MONGODB_DATABASE=vinuni_rag
-MONGODB_COLLECTION=chat_sessions
+CHAT_HISTORY_DB=data/chat_history.sqlite3
+RAG_WARMUP=true
 RAG_PORT=8000
 ```
 
-### MongoDB Atlas
+### Lịch sử SQLite
 
-1. Tạo cluster và database user trên Atlas.
-2. Trong Network Access, cho phép IP hiện tại của máy chạy app.
-3. Dán connection string vào `MONGODB_URI` trong `.env`; URL-encode username/password
-   nếu có ký tự đặc biệt.
-4. Chạy `python app.py`. App tự tạo collection và unique index `session_id`.
+Chạy `python app.py`; ứng dụng tự tạo `data/chat_history.sqlite3` cùng các bảng và index
+cần thiết. Mỗi cuộc trò chuyện giữ tối đa 100 lượt hỏi đáp, vẫn còn sau khi restart app,
+và có thể mở lại hoặc xóa từ sidebar bên trái.
 
-Mỗi session giữ tối đa 100 lượt hỏi đáp. Lượt chat đang mở được cache trong RAM;
-restart app sẽ nạp lại lịch sử bằng `session_id` lưu trong `localStorage` của trình duyệt.
-Nếu Atlas tạm mất kết nối, chat vẫn chạy bằng RAM và `/api/health` báo `degraded`.
+Mặc định `RAG_WARMUP=true`: ứng dụng nạp embedding model, Chroma collection và TF-IDF
+index trước khi mở HTTP server. Vì vậy startup lâu hơn, nhưng lượt chat đầu không phải nạp weights.
 
 Không có LLM key, ứng dụng vẫn trả evidence extractive kèm citation. PageIndex chỉ hoạt
 động sau khi tài khoản đã có tài liệu; nếu PageIndex rỗng, Task 9 trả hybrid evidence
@@ -102,6 +99,7 @@ với metadata `fallback_attempted=true`.
 |---|---|---|
 | `GET` | `/` | Giao diện HTML |
 | `GET` | `/api/health` | Trạng thái Chroma index và cấu hình LLM |
+| `GET` | `/api/sessions` | Danh sách các cuộc trò chuyện đã lưu |
 | `GET` | `/api/history` | Lịch sử của `X-Session-ID` |
 | `POST` | `/api/chat` | Hỏi đáp RAG; nhận `message`, `session_id`, `top_k` |
 | `DELETE` | `/api/session/<id>` | Xóa hội thoại hiện tại |
@@ -116,8 +114,8 @@ Ví dụ request:
 }
 ```
 
-RAM cache có TTL 6 giờ và tối đa 200 session. MongoDB Atlas là persistent store; app
-không đưa prompt, API key hoặc toàn bộ Chroma corpus lên MongoDB.
+SQLite chỉ lưu nội dung từng hội thoại, source metadata và trạng thái generation. API key
+và toàn bộ Chroma corpus không được ghi vào database lịch sử.
 
 ## Evaluation
 

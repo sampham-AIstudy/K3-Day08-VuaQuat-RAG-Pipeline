@@ -12,6 +12,7 @@ try:
         EMBEDDING_MODEL,
         encode_texts,
         get_collection,
+        is_usable_text,
     )
 except ImportError:  # Support: python src/task5_semantic_search.py
     from task4_chunking_indexing import (  # type: ignore
@@ -20,6 +21,7 @@ except ImportError:  # Support: python src/task5_semantic_search.py
         EMBEDDING_MODEL,
         encode_texts,
         get_collection,
+        is_usable_text,
     )
 
 
@@ -61,7 +63,9 @@ def semantic_search(query: str, top_k: int = 10) -> list[dict[str, Any]]:
 
     collection = get_collection(create_if_missing=False)
     _validate_index(collection)
-    n_results = min(top_k, collection.count())
+    # Fetch a wider pool because extraction-quality filtering can remove noisy
+    # PDF chunks before they reach the reranker or user interface.
+    n_results = min(max(top_k * 3, top_k), collection.count())
 
     query_embedding = encode_texts([query.strip()], show_progress_bar=False)[0]
     raw = collection.query(
@@ -78,6 +82,8 @@ def semantic_search(query: str, top_k: int = 10) -> list[dict[str, Any]]:
     for content, metadata, distance in zip(
         documents, metadatas, distances, strict=True
     ):
+        if not is_usable_text(str(content)):
+            continue
         # With hnsw:space=cosine, Chroma returns distance = 1 - similarity.
         score = max(0.0, min(1.0, 1.0 - float(distance)))
         results.append(

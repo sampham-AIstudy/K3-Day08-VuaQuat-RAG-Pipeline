@@ -38,7 +38,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.task10_generation import generate_from_chunks  # noqa: E402
+from src.task10_generation import generate_from_chunks, generate_with_citation  # noqa: E402
+from src.query_transform import transform_query  # noqa: E402
 from src.task5_semantic_search import semantic_search  # noqa: E402
 from src.task9_retrieval_pipeline import retrieve  # noqa: E402
 
@@ -136,14 +137,35 @@ def collect_runs(
     generation: str,
 ) -> dict[str, list[dict[str, Any]]]:
     runs: dict[str, list[dict[str, Any]]] = {}
+    general_cache: dict[str, dict[str, Any]] = {}
     for config in CONFIGS:
         records: list[dict[str, Any]] = []
         print(f"\n[{config.name}] {config.description}")
         for index, item in enumerate(golden_dataset, start=1):
             print(f"  {index:02d}/{len(golden_dataset)} {item['id']}", flush=True)
-            chunks = config.retriever(item["question"], top_k)
-            with _generation_mode(generation):
-                generated = generate_from_chunks(item["question"], chunks)
+            plan = transform_query(item["question"])
+            if plan.route == "policy":
+                retrieval_query = item["question"] if config.name == "hybrid_rrf" else plan.search_query
+                chunks = config.retriever(retrieval_query, top_k)
+                with _generation_mode(generation):
+                    generated = generate_from_chunks(item["question"], chunks)
+            elif plan.route == "general" and not plan.direct_answer and generation == "llm":
+                # A general answer does not depend on the retrieval config. Cache
+                # it so A/B evaluation calls the provider only once per question.
+                generated = general_cache.get(item["question"]) or generate_with_citation(
+                    item["question"], top_k=top_k
+                )
+                general_cache[item["question"]] = generated
+                chunks = []
+            else:
+                chunks = []
+                generated = {
+                    "answer": plan.direct_answer or "",
+                    "generation_mode": (
+                        "general_deferred" if plan.route == "general" and not plan.direct_answer
+                        else "router"
+                    ),
+                }
             records.append(
                 {
                     "id": item["id"],
@@ -154,6 +176,8 @@ def collect_runs(
                     "expected_sources": item.get("expected_sources", []),
                     "answer": generated["answer"],
                     "generation_mode": generated["generation_mode"],
+                    "expected_route": item.get("expected_route", "policy"),
+                    "actual_route": plan.route,
                     "contexts": [str(chunk.get("content", "")) for chunk in chunks],
                     "sources": [
                         str(
@@ -252,6 +276,24 @@ def score_local(runs: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[st
     for config_name, records in runs.items():
         output: list[dict[str, Any]] = []
         for record in records:
+            if record.get("expected_route") != "policy":
+                route_ok = float(record.get("actual_route") == record.get("expected_route"))
+                relevance = (
+                    route_ok
+                    if record.get("generation_mode") == "general_deferred"
+                    else max(
+                        _coverage(record["expected_answer"], record["answer"]),
+                        min(1.0, _tfidf_similarity(record["expected_answer"], record["answer"]) * 1.35),
+                    )
+                )
+                scores = {
+                    "faithfulness": route_ok,
+                    "answer_relevance": relevance,
+                    "context_recall": route_ok,
+                    "context_precision": route_ok,
+                }
+                output.append({**record, "scores": {k: round(v, 4) for k, v in scores.items()}})
+                continue
             context_blob = "\n".join(record["contexts"])
             scores = {
                 "faithfulness": _faithfulness_proxy(record["answer"], record["contexts"]),
@@ -297,21 +339,16 @@ def score_ragas(runs: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[st
     except ImportError as exc:
         raise RuntimeError("Install evaluation dependencies: pip install -r requirements.txt") from exc
 
-    openrouter_key = os.getenv("OPENROUTER_API_KEY", "").strip()
-    openai_key = os.getenv("OPENAI_API_KEY", "").strip()
-    if openrouter_key:
-        client = OpenAI(
-            api_key=openrouter_key,
-            base_url="https://openrouter.ai/api/v1",
-            timeout=120.0,
-            max_retries=2,
-        )
-        model = os.getenv("EVAL_LLM_MODEL", os.getenv("LLM_MODEL", "openai/gpt-4o-mini"))
-    elif openai_key:
-        client = OpenAI(api_key=openai_key, timeout=120.0, max_retries=2)
-        model = os.getenv("EVAL_LLM_MODEL", os.getenv("OPENAI_MODEL", "gpt-4o-mini"))
-    else:
-        raise RuntimeError("RAGAS mode requires OPENROUTER_API_KEY or OPENAI_API_KEY")
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not gemini_key:
+        raise RuntimeError("RAGAS mode requires GEMINI_API_KEY in .env")
+    client = OpenAI(
+        api_key=gemini_key,
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+        timeout=120.0,
+        max_retries=2,
+    )
+    model = os.getenv("EVAL_LLM_MODEL", os.getenv("LLM_MODEL", "gemini-3.5-flash-lite"))
 
     evaluator_llm = llm_factory(model, client=client, temperature=0)
     evaluator_embeddings = HuggingFaceEmbeddings(model=EMBEDDING_MODEL, device="cpu")
@@ -330,6 +367,24 @@ def score_ragas(runs: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[st
         print(f"\n[RAGAS judge: {config_name}]")
         for index, record in enumerate(records, start=1):
             print(f"  {index:02d}/{len(records)} {record['id']}", flush=True)
+            if record.get("expected_route") != "policy":
+                route_ok = float(record.get("actual_route") == record.get("expected_route"))
+                relevance = (
+                    route_ok
+                    if record.get("generation_mode") == "general_deferred"
+                    else max(
+                        _coverage(record["expected_answer"], record["answer"]),
+                        min(1.0, _tfidf_similarity(record["expected_answer"], record["answer"]) * 1.35),
+                    )
+                )
+                scores = {
+                    "faithfulness": route_ok,
+                    "answer_relevance": relevance,
+                    "context_recall": route_ok,
+                    "context_precision": route_ok,
+                }
+                output.append({**record, "scores": {k: round(v, 4) for k, v in scores.items()}})
+                continue
             shared = {
                 "user_input": record["question"],
                 "retrieved_contexts": record["contexts"],
@@ -367,6 +422,11 @@ def summarize(scored: dict[str, list[dict[str, Any]]]) -> dict[str, dict[str, fl
             for metric in METRIC_NAMES
         }
         metric_scores["average"] = mean(metric_scores.values())
+        routed = [record for record in records if record.get("expected_route") != "policy"]
+        metric_scores["route_accuracy"] = (
+            mean(float(record.get("actual_route") == record.get("expected_route")) for record in routed)
+            if routed else 1.0
+        )
         summary[config_name] = {key: round(value, 4) for key, value in metric_scores.items()}
     return summary
 
@@ -412,6 +472,7 @@ def export_results(
             f"- **Result:** `{winner}` has the higher aggregate score in this run.",
             "",
             "RRF is compared through retrieval quality metrics rather than raw RRF scores because RRF scores encode rank, not calibrated relevance.",
+            f"Router robustness accuracy on conversational, out-of-scope, and safety cases: **{summary[winner]['route_accuracy']:.3f}**.",
             "",
             "## Worst Performers",
             "",

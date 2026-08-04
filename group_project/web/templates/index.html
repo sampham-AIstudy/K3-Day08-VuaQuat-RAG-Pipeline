@@ -23,6 +23,13 @@
 
       <button class="new-chat" id="newChatButton" type="button">Cuộc trò chuyện mới</button>
 
+      <section class="chat-history" aria-labelledby="historyTitle">
+        <h2 id="historyTitle">Lịch sử trò chuyện</h2>
+        <div class="conversation-list" id="conversationList">
+          <p class="history-empty">Đang tải lịch sử...</p>
+        </div>
+      </section>
+
       <section class="suggestions" aria-labelledby="suggestionTitle">
         <h2 id="suggestionTitle">Câu hỏi thường gặp</h2>
         <button type="button" data-question="Điều kiện duy trì học bổng đầu vào là gì?">Duy trì học bổng</button>
@@ -53,8 +60,6 @@
           <select id="topK" aria-label="Số lượng nguồn truy xuất">
             <option value="3">3</option>
             <option value="5" selected>5</option>
-            <option value="7">7</option>
-            <option value="10">10</option>
           </select>
         </label>
       </header>

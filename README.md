@@ -573,11 +573,7 @@ run_dashboard()
 pip install -r requirements.txt
 
 # Chạy app
-streamlit run app.py
-# hoặc
-chainlit run app.py
-```
-
+.\.venv\Scripts\python.exe app.py
 ---
 
 ### Lưu ý
