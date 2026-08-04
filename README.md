@@ -1,7 +1,7 @@
 # Báo Cáo Nhóm — Lab 7: Embedding & Vector Store
 
 **Nhóm:** Nhóm Học Sinh (K3)  
-**Thành viên:** Phạm Văn Sâm (2A202601837 - Nhóm trưởng), Nguyễn Đỗ Khải Hoàn (2A202601379), Nguyễn Văn Duy (2A202601537), Vương Trần Hoàn (2A20260148)  
+**Thành viên:** Phạm Văn Sâm (2A202601837 - Nhóm trưởng), Nguyễn Đỗ Khải Hoàn (2A202601379), Nguyễn Văn Duy (2A202601537), Vương Trần Hoàn (2A20260148), Lê Thành Vinh(2A202601495)
 **Ngày:** 03/08/2026
 
 > **Nộp 1 bản / nhóm.** Phần cá nhân (hướng tiếp cận, kết quả riêng, dự đoán…) mỗi thành viên nộp riêng trong `REPORT_CANHAN.md`. Chi tiết thang điểm: `docs/SCORING.md`.
