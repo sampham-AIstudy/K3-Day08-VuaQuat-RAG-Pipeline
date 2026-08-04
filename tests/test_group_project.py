@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
 from pathlib import Path
 from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
+# Never connect to the user's Atlas database from unit tests. load_dotenv does
+# not override this explicit process value when app.py is imported.
+os.environ["MONGODB_DISABLE"] = "1"
 
 
 def _mock_generation(query, top_k=5, conversation_history=None):
@@ -52,6 +57,8 @@ def test_html_home_and_health_endpoints():
     health = client.get("/api/health")
     assert health.status_code == 200
     assert health.get_json()["index_ready"] is True
+    assert health.get_json()["storage_backend"] == "memory"
+    assert health.get_json()["storage_persistent"] is False
 
 
 def test_chat_api_persists_and_clears_session_memory():
@@ -69,6 +76,7 @@ def test_chat_api_persists_and_clears_session_memory():
     assert payload["session_id"] == session_id
     assert payload["sources"][0]["title"] == "policy.md"
     assert "[Nguồn:" in payload["answer"]
+    assert payload["history_persisted"] is False
     assert mock.call_args.kwargs["conversation_history"] == []
 
     history = client.get("/api/history", headers={"X-Session-ID": session_id}).get_json()
@@ -97,6 +105,48 @@ def test_chat_api_passes_previous_turn_as_follow_up_memory():
     assert len(second_history) == 2
     assert second_history[0]["role"] == "user"
     assert second_history[1]["role"] == "assistant"
+
+
+def test_mongodb_store_writes_bounded_session_document_without_network():
+    import app as web_app
+
+    class FakeCollection:
+        def __init__(self):
+            self.update = None
+
+        def find_one(self, *_args, **_kwargs):
+            return None
+
+        def update_one(self, query, update, upsert=False):
+            self.update = (query, update, upsert)
+
+        def delete_one(self, *_args, **_kwargs):
+            return None
+
+    store = web_app.MongoConversationStore.__new__(web_app.MongoConversationStore)
+    store._cache = web_app.ConversationStore()
+    store._hydrated = set()
+    store._lock = threading.RLock()
+    store._collection = FakeCollection()
+    store.available = True
+    store.error_type = None
+
+    persisted = store.append_turn(
+        "atlas-test-session",
+        "Câu hỏi",
+        "Câu trả lời [Nguồn: policy]",
+        [{"title": "policy.md", "score": 0.9}],
+    )
+
+    assert persisted is True
+    query, update, upsert = store._collection.update
+    assert query == {"session_id": "atlas-test-session"}
+    assert upsert is True
+    assert update["$push"]["messages"]["$slice"] == -(web_app.MAX_TURNS_PER_SESSION * 2)
+    assert [item["role"] for item in update["$push"]["messages"]["$each"]] == [
+        "user",
+        "assistant",
+    ]
 
 
 def test_local_evaluation_scores_both_configs():

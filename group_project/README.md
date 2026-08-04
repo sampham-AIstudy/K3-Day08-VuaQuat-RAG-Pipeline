@@ -11,6 +11,7 @@ backend Flask chỉ đóng vai trò API và gọi lại pipeline Python hiện c
 - PageIndex fallback khi cosine tốt nhất thấp hơn ngưỡng.
 - Sinh câu trả lời có citation `[Nguồn: ...]` và xem toàn bộ source chunks.
 - Conversation memory theo session; câu hỏi tiếp nối được mở rộng từ lượt hỏi gần nhất.
+- MongoDB Atlas lưu lịch sử bền vững; RAM cache giữ hội thoại đang dùng phản hồi nhanh.
 - Có chế độ extractive fallback nếu LLM provider không khả dụng.
 - Golden dataset 20 câu và A/B evaluation `hybrid_rrf` với `dense_only`.
 
@@ -21,7 +22,9 @@ Browser (HTML/CSS/JS)
         |
         | POST /api/chat + session_id
         v
-Flask API + bounded conversation memory
+Flask API local + bounded RAM conversation cache
+        |
+        +---- MongoDB Atlas (chat history only)
         |
         | current question + recent turns
         v
@@ -62,14 +65,32 @@ python app.py
 
 Mở `http://127.0.0.1:8000`. Có thể đổi địa chỉ bằng `RAG_HOST` và `RAG_PORT`.
 
+Đây là local web app: Flask, embedding model, Chroma và RAG đều chạy trên máy. Không
+cần deploy một public server; MongoDB Atlas chỉ được dùng để đồng bộ lịch sử chat.
+
 Các biến môi trường tùy chọn trong `.env`:
 
 ```dotenv
 OPENROUTER_API_KEY=...
 LLM_MODEL=openai/gpt-4o-mini
 PAGEINDEX_API_KEY=...
+MONGODB_URI=mongodb+srv://<username>:<password>@<cluster>.mongodb.net/?retryWrites=true&w=majority
+MONGODB_DATABASE=vinuni_rag
+MONGODB_COLLECTION=chat_sessions
 RAG_PORT=8000
 ```
+
+### MongoDB Atlas
+
+1. Tạo cluster và database user trên Atlas.
+2. Trong Network Access, cho phép IP hiện tại của máy chạy app.
+3. Dán connection string vào `MONGODB_URI` trong `.env`; URL-encode username/password
+   nếu có ký tự đặc biệt.
+4. Chạy `python app.py`. App tự tạo collection và unique index `session_id`.
+
+Mỗi session giữ tối đa 100 lượt hỏi đáp. Lượt chat đang mở được cache trong RAM;
+restart app sẽ nạp lại lịch sử bằng `session_id` lưu trong `localStorage` của trình duyệt.
+Nếu Atlas tạm mất kết nối, chat vẫn chạy bằng RAM và `/api/health` báo `degraded`.
 
 Không có LLM key, ứng dụng vẫn trả evidence extractive kèm citation. PageIndex chỉ hoạt
 động sau khi tài khoản đã có tài liệu; nếu PageIndex rỗng, Task 9 trả hybrid evidence
@@ -95,8 +116,8 @@ Ví dụ request:
 }
 ```
 
-Memory là in-memory, có TTL 6 giờ, tối đa 200 session và 12 lượt mỗi session. Cấu
-hình này phù hợp demo local; production nhiều worker nên chuyển store sang Redis.
+RAM cache có TTL 6 giờ và tối đa 200 session. MongoDB Atlas là persistent store; app
+không đưa prompt, API key hoặc toàn bộ Chroma corpus lên MongoDB.
 
 ## Evaluation
 

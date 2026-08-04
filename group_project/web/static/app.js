@@ -10,6 +10,7 @@ const elements = {
   newChat: document.querySelector("#newChatButton"),
   statusDot: document.querySelector("#statusDot"),
   statusText: document.querySelector("#statusText"),
+  systemDetail: document.querySelector("#systemDetail"),
   sidebar: document.querySelector("#sidebar"),
   menu: document.querySelector("#menuButton"),
   backdrop: document.querySelector("#backdrop"),
@@ -155,11 +156,15 @@ async function checkHealth() {
   try {
     const response = await fetch("/api/health");
     const data = await response.json();
-    elements.statusDot.classList.add(data.index_ready ? "ready" : "error");
-    elements.statusText.textContent = data.index_ready ? "Chỉ mục sẵn sàng" : "Thiếu Chroma index";
+    const ready = data.index_ready && data.storage_ready;
+    elements.statusDot.classList.add(ready ? "ready" : "error");
+    const storageLabel = data.storage_backend === "mongodb_atlas" ? "MongoDB Atlas" : "RAM tạm thời";
+    elements.statusText.textContent = ready ? "Hệ thống sẵn sàng" : "Hệ thống đang degraded";
+    elements.systemDetail.textContent = `RAG local · Lịch sử: ${storageLabel}`;
   } catch (_) {
     elements.statusDot.classList.add("error");
     elements.statusText.textContent = "Không kết nối được backend";
+    elements.systemDetail.textContent = "Kiểm tra tiến trình Flask local.";
   }
 }
 

@@ -16,6 +16,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -31,9 +32,11 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 MAX_MESSAGE_LENGTH = 2_000
 MAX_SESSIONS = 200
-MAX_TURNS_PER_SESSION = 12
+MAX_TURNS_PER_SESSION = 100
 SESSION_TTL_SECONDS = 6 * 60 * 60
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
+MONGODB_DATABASE = os.getenv("MONGODB_DATABASE", "vinuni_rag").strip() or "vinuni_rag"
+MONGODB_COLLECTION = os.getenv("MONGODB_COLLECTION", "chat_sessions").strip() or "chat_sessions"
 
 app = Flask(
     __name__,
@@ -53,7 +56,13 @@ def add_utf8_charset(response):
 
 
 class ConversationStore:
-    """Small bounded in-memory store suitable for a local classroom demo."""
+    """Bounded RAM cache and fallback conversation store."""
+
+    backend_name = "memory"
+    persistent = False
+    configured = False
+    available = True
+    error_type: str | None = None
 
     def __init__(self) -> None:
         self._sessions: OrderedDict[str, dict[str, Any]] = OrderedDict()
@@ -87,7 +96,7 @@ class ConversationStore:
         user_message: str,
         assistant_message: str,
         sources: list[dict[str, Any]],
-    ) -> None:
+    ) -> bool:
         with self._lock:
             session = self._sessions.setdefault(
                 session_id, {"messages": [], "updated_at": time.time()}
@@ -106,13 +115,168 @@ class ConversationStore:
             session["updated_at"] = time.time()
             self._sessions.move_to_end(session_id)
             self._prune()
+            return False
+
+    def replace(self, session_id: str, messages: list[dict[str, Any]]) -> None:
+        """Hydrate one session from persistent storage."""
+        with self._lock:
+            self._sessions[session_id] = {
+                "messages": [dict(message) for message in messages][
+                    -MAX_TURNS_PER_SESSION * 2 :
+                ],
+                "updated_at": time.time(),
+            }
+            self._sessions.move_to_end(session_id)
+            self._prune()
 
     def clear(self, session_id: str) -> None:
         with self._lock:
             self._sessions.pop(session_id, None)
 
 
-conversations = ConversationStore()
+class MongoConversationStore:
+    """MongoDB Atlas persistence with a process-local read-through cache."""
+
+    backend_name = "mongodb_atlas"
+    persistent = True
+    configured = True
+
+    def __init__(self, uri: str, database: str, collection: str) -> None:
+        try:
+            from pymongo import ASCENDING, MongoClient
+        except ImportError as exc:
+            raise RuntimeError(
+                "Missing pymongo. Install with: pip install 'pymongo[srv]>=4.8,<5'"
+            ) from exc
+
+        self._cache = ConversationStore()
+        self._hydrated: set[str] = set()
+        self._lock = threading.RLock()
+        self.available = False
+        self.error_type: str | None = None
+        self._client = MongoClient(
+            uri,
+            appname="VinUniRAGLocal",
+            serverSelectionTimeoutMS=5_000,
+            connectTimeoutMS=5_000,
+            socketTimeoutMS=8_000,
+            retryWrites=True,
+        )
+        self._client.admin.command("ping")
+        self._collection = self._client[database][collection]
+        self._collection.create_index(
+            [("session_id", ASCENDING)], unique=True, name="session_id_unique"
+        )
+        self._collection.create_index(
+            [("updated_at", ASCENDING)], name="updated_at_lookup"
+        )
+        self.available = True
+
+    def _record_error(self, exc: Exception) -> None:
+        self.available = False
+        self.error_type = type(exc).__name__
+        app.logger.warning("MongoDB Atlas operation failed: %s", self.error_type)
+
+    def get(self, session_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            if session_id in self._hydrated:
+                return self._cache.get(session_id)
+            try:
+                document = self._collection.find_one(
+                    {"session_id": session_id}, {"_id": 0, "messages": 1}
+                )
+                messages = list((document or {}).get("messages") or [])
+                self._cache.replace(session_id, messages)
+                self._hydrated.add(session_id)
+                self.available = True
+                self.error_type = None
+                return self._cache.get(session_id)
+            except Exception as exc:
+                self._record_error(exc)
+                # Keep the local experience usable during a brief Atlas outage.
+                self._hydrated.add(session_id)
+                return self._cache.get(session_id)
+
+    def append_turn(
+        self,
+        session_id: str,
+        user_message: str,
+        assistant_message: str,
+        sources: list[dict[str, Any]],
+    ) -> bool:
+        with self._lock:
+            if session_id not in self._hydrated:
+                self.get(session_id)
+            self._cache.append_turn(
+                session_id, user_message, assistant_message, sources
+            )
+            turn = [
+                {"role": "user", "content": user_message},
+                {
+                    "role": "assistant",
+                    "content": assistant_message,
+                    "sources": sources,
+                },
+            ]
+            now = datetime.now(timezone.utc)
+            try:
+                self._collection.update_one(
+                    {"session_id": session_id},
+                    {
+                        "$set": {"session_id": session_id, "updated_at": now},
+                        "$setOnInsert": {"created_at": now},
+                        "$push": {
+                            "messages": {
+                                "$each": turn,
+                                "$slice": -(MAX_TURNS_PER_SESSION * 2),
+                            }
+                        },
+                    },
+                    upsert=True,
+                )
+                self.available = True
+                self.error_type = None
+                return True
+            except Exception as exc:
+                self._record_error(exc)
+                return False
+
+    def clear(self, session_id: str) -> None:
+        with self._lock:
+            self._cache.clear(session_id)
+            self._hydrated.discard(session_id)
+            try:
+                self._collection.delete_one({"session_id": session_id})
+                self.available = True
+                self.error_type = None
+            except Exception as exc:
+                self._record_error(exc)
+
+
+def _build_conversation_store() -> ConversationStore | MongoConversationStore:
+    uri = os.getenv("MONGODB_URI", "").strip()
+    disabled = os.getenv("MONGODB_DISABLE", "").strip().casefold() in {
+        "1",
+        "true",
+        "yes",
+    }
+    if not uri or disabled:
+        store = ConversationStore()
+        store.configured = bool(uri)
+        return store
+    try:
+        return MongoConversationStore(uri, MONGODB_DATABASE, MONGODB_COLLECTION)
+    except Exception as exc:
+        # Do not log the URI because it may contain database credentials.
+        app.logger.warning("MongoDB Atlas unavailable at startup: %s", type(exc).__name__)
+        store = ConversationStore()
+        store.configured = True
+        store.available = False
+        store.error_type = type(exc).__name__
+        return store
+
+
+conversations = _build_conversation_store()
 pipeline_lock = threading.RLock()
 
 
@@ -166,14 +330,21 @@ def index():
 @app.get("/api/health")
 def health():
     manifest = PROJECT_ROOT / "chroma_db" / "index_manifest.json"
+    storage_ready = bool(conversations.available)
+    index_ready = manifest.exists()
     return jsonify(
         {
-            "status": "ok" if manifest.exists() else "degraded",
-            "index_ready": manifest.exists(),
+            "status": "ok" if index_ready and storage_ready else "degraded",
+            "index_ready": index_ready,
             "llm_configured": bool(
                 os.getenv("OPENROUTER_API_KEY", "").strip()
                 or os.getenv("OPENAI_API_KEY", "").strip()
             ),
+            "storage_backend": conversations.backend_name,
+            "storage_configured": conversations.configured,
+            "storage_persistent": conversations.persistent,
+            "storage_ready": storage_ready,
+            "storage_error": conversations.error_type,
         }
     )
 
@@ -230,7 +401,9 @@ def chat():
 
     answer = str(result.get("answer") or "Không tìm thấy câu trả lời phù hợp.")
     sources = _serialize_sources(result.get("sources") or [])
-    conversations.append_turn(session_id, message, answer, sources)
+    history_persisted = conversations.append_turn(
+        session_id, message, answer, sources
+    )
     return jsonify(
         {
             "session_id": session_id,
@@ -239,6 +412,8 @@ def chat():
             "retrieval_source": result.get("retrieval_source", "none"),
             "generation_mode": result.get("generation_mode", "unknown"),
             "resolved_query": result.get("resolved_query", message),
+            "history_backend": conversations.backend_name,
+            "history_persisted": history_persisted,
         }
     )
 
