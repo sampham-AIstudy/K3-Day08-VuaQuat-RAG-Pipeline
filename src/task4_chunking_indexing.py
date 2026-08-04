@@ -1,180 +1,391 @@
-"""
-Task 4 — Chunking & Indexing vào Vector Store.
+"""Task 4: chunk every standardized Markdown file and index it in ChromaDB.
 
-Hướng dẫn:
-    1. Đọc toàn bộ markdown files từ data/standardized/
-    2. Chọn 1 chunking strategy (giải thích lý do)
-    3. Chọn 1 embedding model (giải thích lý do)
-    4. Index vào vector store (ChromaDB khuyến cáo — đơn giản, local, không cần Docker)
+The corpus mixes Vietnamese and English policy pages, news, and converted legal
+documents.  The configuration below is deliberately shared with Task 5 so that
+documents and queries can never be embedded by different models.
 
-Chunking options (langchain-text-splitters):
-    - RecursiveCharacterTextSplitter: an toàn, phổ biến
-    - MarkdownHeaderTextSplitter: tốt cho file có heading
-    - SemanticChunker: dùng embedding để tách (nâng cao)
+Install dependencies with::
 
-Embedding model options:
-    - sentence-transformers/all-MiniLM-L6-v2 (384 dim, nhẹ)
-    - BAAI/bge-m3 (1024 dim, multilingual, tốt cho cả tiếng Việt lẫn tiếng Anh)
-    - OpenAI text-embedding-3-small (1536 dim, API)
-
-Vector store options:
-    - ChromaDB (khuyến cáo: đơn giản, local persistent, không cần Docker)
-    - Weaviate (hỗ trợ hybrid search built-in, cần Docker/Cloud)
-    - FAISS (chỉ dense search)
-
-Cài đặt:
     pip install langchain-text-splitters sentence-transformers chromadb
-
-Lưu ý quan trọng: nếu sau này đổi corpus (đổi chủ đề, thêm/bớt tài liệu), phải XÓA
-chroma_db/ cũ trước khi reindex — nếu không, chunk cũ và mới sẽ tồn tại lẫn lộn
-trong cùng collection, retrieval sẽ trả về kết quả rác từ dữ liệu cũ.
 """
 
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from functools import lru_cache
 from pathlib import Path
-
-STANDARDIZED_DIR = Path(__file__).parent.parent / "data" / "standardized"
-CHROMA_DIR = Path(__file__).parent.parent / "chroma_db"
+from typing import Any, Iterable
 
 
-# =============================================================================
-# CONFIGURATION — Giải thích lựa chọn của bạn trong comment
-# =============================================================================
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+STANDARDIZED_DIR = PROJECT_ROOT / "data" / "standardized"
+CHROMA_DIR = PROJECT_ROOT / "chroma_db"
+INDEX_MANIFEST_PATH = CHROMA_DIR / "index_manifest.json"
 
-# TODO: Chọn chunking strategy và giải thích vì sao
-CHUNK_SIZE = 500        # Vì sao chọn 500? ...
-CHUNK_OVERLAP = 50      # Vì sao chọn 50? ...
-CHUNKING_METHOD = "recursive"  # "recursive" | "markdown_header" | "semantic"
+# RecursiveCharacterTextSplitter is robust for this mixed corpus: it preserves
+# paragraphs and Markdown headings when possible, but still bounds long blocks.
+# 800 characters gives policy clauses enough context; a 100-character overlap
+# carries short definitions and conditions across chunk boundaries (~12.5%).
+CHUNKING_METHOD = "recursive_character"
+CHUNK_SIZE = 800
+CHUNK_OVERLAP = 100
 
-# TODO: Chọn embedding model và giải thích
-EMBEDDING_MODEL = "BAAI/bge-m3"  # Vì sao? Multilingual, tốt cho tiếng Việt lẫn tiếng Anh
-EMBEDDING_DIM = 1024
+# paraphrase-multilingual-MiniLM-L12-v2 is a practical multilingual choice for
+# this Vietnamese-English corpus and a CPU-only local pipeline.  Its 384-d vectors
+# keep indexing/search fast while retaining cross-language semantic similarity.
+# Embeddings are L2-normalized before storage; Chroma uses cosine distance.
+EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+EMBEDDING_DIM = 384
+EMBEDDING_BATCH_SIZE = 32
 
-# TODO: Chọn vector store
-VECTOR_STORE = "chromadb"  # "chromadb" | "weaviate" | "faiss"
+VECTOR_STORE = "chromadb"
 COLLECTION_NAME = "university_services_docs"
+INDEX_BATCH_SIZE = 1000
 
 
-# =============================================================================
-# IMPLEMENTATION
-# =============================================================================
+def _require_dependency(module_name: str, install_name: str | None = None):
+    """Import an optional runtime dependency with an actionable error."""
+    try:
+        return __import__(module_name)
+    except ImportError as exc:
+        package = install_name or module_name
+        raise RuntimeError(
+            f"Missing dependency '{package}'. Install it with: pip install {package}"
+        ) from exc
 
-def load_documents() -> list[dict]:
+
+def _sha256(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _first_markdown_heading(content: str, fallback: str) -> str:
+    for line in content.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            title = stripped.lstrip("#").strip()
+            if title:
+                return title[:500]
+    return fallback
+
+
+def load_documents() -> list[dict[str, Any]]:
+    """Load every non-empty ``.md`` file under ``data/standardized``.
+
+    Returns one dictionary per source file.  Paths are stored relative to the
+    standardized directory, making metadata portable across machines.
     """
-    Đọc toàn bộ markdown files từ data/standardized/.
+    if not STANDARDIZED_DIR.exists():
+        raise FileNotFoundError(
+            f"Standardized data directory does not exist: {STANDARDIZED_DIR}"
+        )
 
-    Returns:
-        List of {'content': str, 'metadata': {'source': str, 'type': str}}
+    documents: list[dict[str, Any]] = []
+    for md_file in sorted(STANDARDIZED_DIR.rglob("*.md")):
+        content = md_file.read_text(encoding="utf-8-sig").strip()
+        if not content:
+            continue
+
+        relative_path = md_file.relative_to(STANDARDIZED_DIR).as_posix()
+        parts = Path(relative_path).parts
+        doc_type = parts[0] if len(parts) > 1 else "other"
+        content_hash = _sha256(content)
+        documents.append(
+            {
+                "content": content,
+                "metadata": {
+                    "source": relative_path,
+                    "filename": md_file.name,
+                    "type": doc_type,
+                    "title": _first_markdown_heading(content, md_file.stem),
+                    "document_id": _sha256(relative_path)[:24],
+                    "content_sha256": content_hash,
+                    "document_char_count": len(content),
+                },
+            }
+        )
+    return documents
+
+
+def chunk_documents(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Split documents with ``RecursiveCharacterTextSplitter``.
+
+    The separator order keeps Markdown sections and paragraphs together before
+    falling back to sentence, whitespace, and finally character boundaries.
+    Chunk IDs are deterministic, so an unchanged corpus produces stable IDs.
     """
-    # TODO: Iterate qua STANDARDIZED_DIR, đọc .md files
-    # documents = []
-    # for md_file in STANDARDIZED_DIR.rglob("*.md"):
-    #     content = md_file.read_text(encoding="utf-8")
-    #     doc_type = "legal" if "legal" in str(md_file) else "news"
-    #     documents.append({
-    #         "content": content,
-    #         "metadata": {"source": md_file.name, "type": doc_type}
-    #     })
-    # return documents
-    raise NotImplementedError("Implement load_documents")
+    try:
+        from langchain_text_splitters import RecursiveCharacterTextSplitter
+    except ImportError as exc:
+        raise RuntimeError(
+            "Missing dependency 'langchain-text-splitters'. Install it with: "
+            "pip install langchain-text-splitters"
+        ) from exc
+
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=CHUNK_SIZE,
+        chunk_overlap=CHUNK_OVERLAP,
+        length_function=len,
+        separators=["\n## ", "\n### ", "\n\n", "\n", ". ", "; ", ", ", " ", ""],
+        keep_separator=True,
+        strip_whitespace=True,
+    )
+
+    chunks: list[dict[str, Any]] = []
+    for document in documents:
+        content = str(document.get("content", "")).strip()
+        if not content:
+            continue
+
+        metadata = dict(document.get("metadata") or {})
+        splits = [text for text in splitter.split_text(content) if text.strip()]
+        for chunk_index, chunk_text in enumerate(splits):
+            source = str(metadata.get("source", "unknown"))
+            chunk_id = _sha256(f"{source}\0{chunk_index}\0{chunk_text}")[:40]
+            chunks.append(
+                {
+                    "id": chunk_id,
+                    "content": chunk_text,
+                    "metadata": {
+                        **metadata,
+                        "chunk_id": chunk_id,
+                        "chunk_index": chunk_index,
+                        "chunk_count": len(splits),
+                        "chunk_char_count": len(chunk_text),
+                    },
+                }
+            )
+    return chunks
 
 
-def chunk_documents(documents: list[dict]) -> list[dict]:
+@lru_cache(maxsize=1)
+def get_embedding_model():
+    """Load and cache the shared multilingual SentenceTransformer model."""
+    try:
+        from sentence_transformers import SentenceTransformer
+    except ImportError as exc:
+        raise RuntimeError(
+            "Missing dependency 'sentence-transformers'. Install it with: "
+            "pip install sentence-transformers"
+        ) from exc
+
+    # Avoid an unnecessary Hugging Face Hub request (and its authentication
+    # warning) when the model is already cached. Fall back to normal download
+    # behavior only on the first run of a fresh environment.
+    try:
+        model = SentenceTransformer(EMBEDDING_MODEL, local_files_only=True)
+    except OSError:
+        model = SentenceTransformer(EMBEDDING_MODEL)
+    if hasattr(model, "get_embedding_dimension"):
+        actual_dim = model.get_embedding_dimension()
+    else:  # sentence-transformers < 5.6
+        actual_dim = model.get_sentence_embedding_dimension()
+    if actual_dim != EMBEDDING_DIM:
+        raise ValueError(
+            f"Embedding dimension mismatch: configured {EMBEDDING_DIM}, "
+            f"but {EMBEDDING_MODEL} returned {actual_dim}"
+        )
+    return model
+
+
+def encode_texts(
+    texts: list[str], *, show_progress_bar: bool = False
+) -> list[list[float]]:
+    """Encode text with the configured model and return normalized vectors."""
+    if not texts:
+        return []
+    if any(not isinstance(text, str) or not text.strip() for text in texts):
+        raise ValueError("All texts passed to encode_texts must be non-empty strings")
+
+    model = get_embedding_model()
+    embeddings = model.encode(
+        texts,
+        batch_size=EMBEDDING_BATCH_SIZE,
+        show_progress_bar=show_progress_bar,
+        normalize_embeddings=True,
+        convert_to_numpy=True,
+    )
+    if embeddings.ndim != 2 or embeddings.shape[1] != EMBEDDING_DIM:
+        raise ValueError(
+            f"Expected embeddings shaped (n, {EMBEDDING_DIM}), got {embeddings.shape}"
+        )
+    return embeddings.astype("float32", copy=False).tolist()
+
+
+def embed_chunks(
+    chunks: list[dict[str, Any]], *, show_progress_bar: bool = True
+) -> list[dict[str, Any]]:
+    """Return chunk dictionaries augmented with their dense embedding."""
+    texts = [str(chunk["content"]) for chunk in chunks]
+    embeddings = encode_texts(texts, show_progress_bar=show_progress_bar)
+    return [
+        {**chunk, "embedding": embedding}
+        for chunk, embedding in zip(chunks, embeddings, strict=True)
+    ]
+
+
+def get_chroma_client():
+    """Open the local persistent Chroma client."""
+    chromadb = _require_dependency("chromadb")
+    CHROMA_DIR.mkdir(parents=True, exist_ok=True)
+    return chromadb.PersistentClient(path=str(CHROMA_DIR))
+
+
+def get_collection(*, create_if_missing: bool = False):
+    """Return the configured Chroma collection.
+
+    Search uses ``create_if_missing=False`` so a missing index is reported rather
+    than silently creating an empty collection.
     """
-    Chunk documents theo strategy đã chọn.
+    client = get_chroma_client()
+    if create_if_missing:
+        return client.get_or_create_collection(
+            name=COLLECTION_NAME,
+            metadata={
+                "hnsw:space": "cosine",
+                "embedding_model": EMBEDDING_MODEL,
+                "embedding_dimension": EMBEDDING_DIM,
+                "chunking_method": CHUNKING_METHOD,
+                "chunk_size": CHUNK_SIZE,
+                "chunk_overlap": CHUNK_OVERLAP,
+            },
+        )
+    try:
+        return client.get_collection(name=COLLECTION_NAME)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Chroma collection '{COLLECTION_NAME}' was not found in {CHROMA_DIR}. "
+            "Run Task 4 first: python src/task4_chunking_indexing.py"
+        ) from exc
 
-    Returns:
-        List of {'content': str, 'metadata': dict} — mỗi item là 1 chunk
+
+def _batches(items: list[dict[str, Any]], size: int) -> Iterable[list[dict[str, Any]]]:
+    for start in range(0, len(items), size):
+        yield items[start : start + size]
+
+
+def _validate_collection_configuration(collection) -> None:
+    metadata = collection.metadata or {}
+    stored_model = metadata.get("embedding_model")
+    stored_dim = metadata.get("embedding_dimension")
+    if stored_model and stored_model != EMBEDDING_MODEL:
+        raise RuntimeError(
+            f"Index model mismatch: Chroma uses {stored_model}, code uses {EMBEDDING_MODEL}"
+        )
+    if stored_dim and int(stored_dim) != EMBEDDING_DIM:
+        raise RuntimeError(
+            f"Index dimension mismatch: Chroma uses {stored_dim}, code uses {EMBEDDING_DIM}"
+        )
+
+
+def index_to_vectorstore(
+    chunks: list[dict[str, Any]], *, rebuild: bool = True
+) -> Any:
+    """Batch-upsert embedded chunks into a persistent cosine Chroma collection.
+
+    ``rebuild=True`` removes the old collection first, preventing stale chunks
+    after documents are changed or deleted.  Embeddings must already be computed,
+    so a model/download failure cannot destroy the previous index.
     """
-    # TODO: Implement chunking
-    #
-    # Ví dụ với RecursiveCharacterTextSplitter:
-    # from langchain_text_splitters import RecursiveCharacterTextSplitter
-    #
-    # splitter = RecursiveCharacterTextSplitter(
-    #     chunk_size=CHUNK_SIZE,
-    #     chunk_overlap=CHUNK_OVERLAP,
-    #     separators=["\n\n", "\n", ". ", " ", ""]
-    # )
-    # chunks = []
-    # for doc in documents:
-    #     splits = splitter.split_text(doc["content"])
-    #     for i, chunk_text in enumerate(splits):
-    #         chunks.append({
-    #             "content": chunk_text,
-    #             "metadata": {**doc["metadata"], "chunk_index": i}
-    #         })
-    # return chunks
-    raise NotImplementedError("Implement chunk_documents")
+    if not chunks:
+        raise ValueError("Cannot index an empty chunk list")
+    for chunk in chunks:
+        embedding = chunk.get("embedding")
+        if not isinstance(embedding, list) or len(embedding) != EMBEDDING_DIM:
+            raise ValueError(
+                f"Chunk {chunk.get('id', '<unknown>')} has an invalid embedding"
+            )
+
+    client = get_chroma_client()
+    if rebuild:
+        try:
+            client.delete_collection(name=COLLECTION_NAME)
+        except Exception:
+            pass
+
+    collection = get_collection(create_if_missing=True)
+    _validate_collection_configuration(collection)
+
+    for batch in _batches(chunks, INDEX_BATCH_SIZE):
+        collection.upsert(
+            ids=[str(chunk["id"]) for chunk in batch],
+            documents=[str(chunk["content"]) for chunk in batch],
+            embeddings=[chunk["embedding"] for chunk in batch],
+            metadatas=[dict(chunk["metadata"]) for chunk in batch],
+        )
+
+    if collection.count() != len(chunks):
+        raise RuntimeError(
+            f"Index verification failed: expected {len(chunks)} chunks, "
+            f"Chroma contains {collection.count()}"
+        )
+    return collection
 
 
-def embed_chunks(chunks: list[dict]) -> list[dict]:
-    """
-    Embed toàn bộ chunks bằng model đã chọn.
-
-    Returns:
-        Mỗi chunk dict được thêm key 'embedding': list[float]
-    """
-    # TODO: Implement embedding
-    #
-    # Ví dụ với sentence-transformers:
-    # from sentence_transformers import SentenceTransformer
-    #
-    # model = SentenceTransformer(EMBEDDING_MODEL)
-    # texts = [c["content"] for c in chunks]
-    # embeddings = model.encode(texts, show_progress_bar=True)
-    # for chunk, emb in zip(chunks, embeddings):
-    #     chunk["embedding"] = emb.tolist()
-    # return chunks
-    raise NotImplementedError("Implement embed_chunks")
+def _write_manifest(document_count: int, chunk_count: int) -> None:
+    CHROMA_DIR.mkdir(parents=True, exist_ok=True)
+    manifest = {
+        "collection_name": COLLECTION_NAME,
+        "document_count": document_count,
+        "chunk_count": chunk_count,
+        "chunking_method": CHUNKING_METHOD,
+        "chunk_size": CHUNK_SIZE,
+        "chunk_overlap": CHUNK_OVERLAP,
+        "embedding_model": EMBEDDING_MODEL,
+        "embedding_dimension": EMBEDDING_DIM,
+        "distance_metric": "cosine",
+        "standardized_directory": str(STANDARDIZED_DIR),
+    }
+    INDEX_MANIFEST_PATH.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
 
 
-def index_to_vectorstore(chunks: list[dict]):
-    """
-    Lưu chunks vào vector store đã chọn.
-    """
-    # TODO: Implement indexing
-    #
-    # Ví dụ với ChromaDB:
-    # import chromadb
-    #
-    # CHROMA_DIR.mkdir(parents=True, exist_ok=True)
-    # client = chromadb.PersistentClient(path=str(CHROMA_DIR))
-    # collection = client.get_or_create_collection(
-    #     name=COLLECTION_NAME,
-    #     metadata={"hnsw:space": "cosine"},
-    # )
-    #
-    # ids = [f"{c['metadata']['source']}_chunk_{c['metadata']['chunk_index']}" for c in chunks]
-    # collection.upsert(
-    #     ids=ids,
-    #     documents=[c["content"] for c in chunks],
-    #     embeddings=[c["embedding"] for c in chunks],
-    #     metadatas=[c["metadata"] for c in chunks],
-    # )
-    raise NotImplementedError("Implement index_to_vectorstore")
-
-
-def run_pipeline():
-    """Chạy toàn bộ pipeline: load → chunk → embed → index."""
-    print("=" * 50)
+def run_pipeline(*, rebuild: bool = True) -> dict[str, Any]:
+    """Run load -> chunk -> embed -> index and return verified statistics."""
+    print("=" * 62)
     print("Task 4: Chunking & Indexing")
-    print(f"  Chunking: {CHUNKING_METHOD} (size={CHUNK_SIZE}, overlap={CHUNK_OVERLAP})")
-    print(f"  Embedding: {EMBEDDING_MODEL} (dim={EMBEDDING_DIM})")
-    print(f"  Vector Store: {VECTOR_STORE}")
-    print("=" * 50)
+    print(f"Chunking : {CHUNKING_METHOD} (size={CHUNK_SIZE}, overlap={CHUNK_OVERLAP})")
+    print(f"Embedding: {EMBEDDING_MODEL} (dim={EMBEDDING_DIM})")
+    print(f"Store    : ChromaDB cosine at {CHROMA_DIR}")
+    print("=" * 62)
 
-    docs = load_documents()
-    print(f"\n✓ Loaded {len(docs)} documents")
+    documents = load_documents()
+    if not documents:
+        raise RuntimeError(f"No Markdown documents found under {STANDARDIZED_DIR}")
+    print(f"Loaded   : {len(documents)} Markdown documents")
 
-    chunks = chunk_documents(docs)
-    print(f"✓ Created {len(chunks)} chunks")
+    chunks = chunk_documents(documents)
+    if not chunks:
+        raise RuntimeError("Chunking produced no chunks")
+    print(f"Chunked  : {len(chunks)} chunks")
 
-    chunks = embed_chunks(chunks)
-    print(f"✓ Embedded {len(chunks)} chunks")
+    embedded_chunks = embed_chunks(chunks, show_progress_bar=True)
+    print(f"Embedded : {len(embedded_chunks)} chunks")
 
-    index_to_vectorstore(chunks)
-    print("✓ Indexed to vector store")
+    collection = index_to_vectorstore(embedded_chunks, rebuild=rebuild)
+    _write_manifest(len(documents), collection.count())
+    print(f"Indexed  : {collection.count()} chunks in '{COLLECTION_NAME}'")
+
+    return {
+        "documents": len(documents),
+        "chunks": collection.count(),
+        "collection": COLLECTION_NAME,
+        "chroma_dir": str(CHROMA_DIR),
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--no-rebuild",
+        action="store_true",
+        help="Upsert into the existing collection instead of rebuilding it",
+    )
+    args = parser.parse_args()
+    run_pipeline(rebuild=not args.no_rebuild)
 
 
 if __name__ == "__main__":
-    run_pipeline()
+    main()

@@ -1,0 +1,7 @@
+# Official RAGAS LLM-judge evaluation.
+# Recommended on Windows: Python 3.11-3.13. At the time of implementation,
+# scikit-network (a RAGAS dependency) has no Windows wheel for Python 3.14.
+-r requirements.txt
+
+ragas==0.4.2
+rapidfuzz>=3.9.0

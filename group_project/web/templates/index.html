@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Trợ lý RAG tra cứu chính sách và dịch vụ VinUniversity">
+  <title>VinUni Policy Assistant</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Source+Serif+4:wght@600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar" aria-label="Điều hướng và câu hỏi gợi ý">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">VU</span>
+        <div>
+          <strong>VinUni Policy</strong>
+          <span>RAG Assistant</span>
+        </div>
+      </div>
+
+      <button class="new-chat" id="newChatButton" type="button">Cuộc trò chuyện mới</button>
+
+      <section class="suggestions" aria-labelledby="suggestionTitle">
+        <h2 id="suggestionTitle">Câu hỏi thường gặp</h2>
+        <button type="button" data-question="Điều kiện duy trì học bổng đầu vào là gì?">Duy trì học bổng</button>
+        <button type="button" data-question="Sinh viên đăng ký học phần Spring 2026 khi nào?">Đăng ký học phần</button>
+        <button type="button" data-question="Quy định rút học phần và điểm W như thế nào?">Rút học phần</button>
+        <button type="button" data-question="Học phí và phương thức thanh toán được quy định ra sao?">Học phí và thanh toán</button>
+        <button type="button" data-question="Khi nào sinh viên nhận bằng và bảng điểm tốt nghiệp năm 2026?">Hồ sơ tốt nghiệp</button>
+      </section>
+
+      <div class="system-card">
+        <div class="status-line">
+          <span class="status-dot" id="statusDot" aria-hidden="true"></span>
+          <span id="statusText">Đang kiểm tra hệ thống</span>
+        </div>
+        <p>Semantic + TF-IDF + RRF, có PageIndex fallback.</p>
+      </div>
+    </aside>
+
+    <main class="chat-panel">
+      <header class="topbar">
+        <button class="menu-button" id="menuButton" type="button" aria-label="Mở menu" aria-expanded="false">Menu</button>
+        <div>
+          <h1>Trợ lý chính sách VinUniversity</h1>
+          <p>Tra cứu từ tài liệu chính thức đã lập chỉ mục</p>
+        </div>
+        <label class="top-k-control">
+          <span>Số nguồn</span>
+          <select id="topK" aria-label="Số lượng nguồn truy xuất">
+            <option value="3">3</option>
+            <option value="5" selected>5</option>
+            <option value="7">7</option>
+            <option value="10">10</option>
+          </select>
+        </label>
+      </header>
+
+      <section class="messages" id="messages" aria-live="polite" aria-label="Nội dung hội thoại">
+        <div class="empty-state" id="emptyState">
+          <span class="empty-mark" aria-hidden="true">VU</span>
+          <h2>Bạn cần tra cứu chính sách nào?</h2>
+          <p>Hỏi về học phí, học bổng, đăng ký học phần, ký túc xá, thư viện hoặc thủ tục học vụ.</p>
+        </div>
+      </section>
+
+      <footer class="composer-wrap">
+        <form class="composer" id="chatForm">
+          <label class="sr-only" for="messageInput">Nhập câu hỏi</label>
+          <textarea id="messageInput" rows="1" maxlength="2000" placeholder="Nhập câu hỏi về chính sách hoặc dịch vụ..." required></textarea>
+          <button id="sendButton" type="submit">Gửi</button>
+        </form>
+        <p class="disclaimer">Câu trả lời được tạo từ nguồn đã lập chỉ mục. Hãy kiểm tra tài liệu gốc trước các quyết định quan trọng.</p>
+      </footer>
+    </main>
+  </div>
+
+  <div class="backdrop" id="backdrop" hidden></div>
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</body>
+</html>

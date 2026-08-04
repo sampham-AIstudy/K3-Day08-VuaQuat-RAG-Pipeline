@@ -1,105 +1,157 @@
-# Bài Tập Nhóm — University Services RAG Chatbot
+# VinUniversity Policy RAG Chatbot
 
-## Mục Tiêu
+Web chatbot tra cứu chính sách và dịch vụ VinUniversity từ kho tài liệu đã crawl,
+chuẩn hóa và lập chỉ mục trong Task 1-10. Giao diện dùng HTML/CSS/JavaScript thuần;
+backend Flask chỉ đóng vai trò API và gọi lại pipeline Python hiện có.
 
-Sau khi hoàn thành bài cá nhân, nhóm ngồi lại để xây dựng **1 trong 2 sản phẩm**:
+## Tính năng
 
----
+- Chat trực tiếp trên web, không phụ thuộc Streamlit/Gradio/Chainlit.
+- Hybrid retrieval: multilingual semantic search + TF-IDF + RRF.
+- PageIndex fallback khi cosine tốt nhất thấp hơn ngưỡng.
+- Sinh câu trả lời có citation `[Nguồn: ...]` và xem toàn bộ source chunks.
+- Conversation memory theo session; câu hỏi tiếp nối được mở rộng từ lượt hỏi gần nhất.
+- Có chế độ extractive fallback nếu LLM provider không khả dụng.
+- Golden dataset 20 câu và A/B evaluation `hybrid_rrf` với `dense_only`.
 
-## Yêu cầu 1: Sản phẩm nhóm RAG Chatbot
+## Kiến trúc
 
-Xây dựng chatbot trả lời câu hỏi về dịch vụ và chính sách đại học liên quan.
-
-**Yêu cầu:**
-- Giao diện chat (Streamlit / Gradio / Chainlit)
-- Trả lời có citation (dựa trên Task 10)
-- Hỗ trợ follow-up questions (conversation memory)
-- Hiển thị source documents đã dùng
-
-**Stack gợi ý:**
-```
-Chainlit/Streamlit → Retrieval (Task 9) → Generation (Task 10) → Display
-```
-
----
-
-## Yêu cầu 2: RAG Evaluation Pipeline
-
-Sử dụng **1 trong 3 framework** sau để evaluate pipeline RAG của nhóm:
-
-### Framework lựa chọn
-
-| Framework | Cài đặt | Đặc điểm |
-|-----------|---------|-----------|
-| [DeepEval](https://github.com/confident-ai/deepeval) | `pip install deepeval` | Nhiều metric built-in, dễ integrate với pytest |
-| [RAGAS](https://github.com/explodinggradients/ragas) | `pip install ragas` | Chuẩn industry cho RAG eval, 3 trục chính |
-| [TruLens](https://github.com/truera/trulens) | `pip install trulens` | Dashboard UI, feedback functions mạnh |
-
-### Yêu cầu Evaluation
-
-1. **Tạo Golden Dataset** — tối thiểu 15 cặp Q&A (question, expected_answer, expected_context)
-2. **Chạy evaluation** trên toàn bộ golden dataset với các metrics sau:
-   - **Faithfulness** — câu trả lời có bám đúng context không?
-   - **Answer Relevance** — câu trả lời có đúng câu hỏi không?
-   - **Context Recall** — retriever có lấy đủ evidence không?
-   - **Context Precision** — trong context lấy về, bao nhiêu % thực sự hữu ích?
-3. **So sánh A/B** — chạy eval trên ít nhất 2 config khác nhau (ví dụ: có reranking vs không reranking, hoặc hybrid vs dense-only)
-4. **Báo cáo** — bảng điểm + phân tích worst performers + đề xuất cải tiến
-
-Xem code mẫu (DeepEval/RAGAS/TruLens) chi tiết trong `README.md` gốc mục "Yêu cầu 2".
-
-### Deliverable Evaluation
-
-- [ ] File `group_project/evaluation/golden_dataset.json` — 15+ cặp Q&A
-- [ ] File `group_project/evaluation/eval_pipeline.py` — script chạy evaluation
-- [ ] File `group_project/evaluation/results.md` — bảng điểm + phân tích
-- [ ] So sánh A/B ít nhất 2 configs
-
----
-
-## Yêu Cầu Chung
-
-1. **Tích hợp pipeline** từ bài cá nhân của các thành viên
-2. **Demo hoạt động được** trong buổi trình bày (chạy local hoặc deploy)
-3. **Evaluation pipeline** chạy được và có báo cáo kết quả
-4. **Code push lên repository** chung của nhóm
-5. **README** mô tả kiến trúc và phân công (điền bên dưới)
-
----
-
-## Kiến Trúc Hệ Thống
-
-```
-[Vẽ diagram kiến trúc ở đây]
+```text
+Browser (HTML/CSS/JS)
+        |
+        | POST /api/chat + session_id
+        v
+Flask API + bounded conversation memory
+        |
+        | current question + recent turns
+        v
+Task 9 Retrieval
+  +-- Task 5: multilingual dense search (Chroma cosine)
+  +-- Task 6: TF-IDF lexical search
+  +-- Task 7: Reciprocal Rank Fusion
+  +-- Task 8: PageIndex fallback when dense cosine < 0.48
+        |
+        v
+Task 10
+  document reordering -> grounded prompt -> cited answer
+        |
+        v
+JSON response -> answer + citations + source documents
 ```
 
----
+Các file chính:
 
-## Phân Công Công Việc
+```text
+app.py                                  Flask API và session memory
+group_project/web/templates/index.html  Giao diện chat
+group_project/web/static/               CSS và JavaScript
+group_project/evaluation/golden_dataset.json
+group_project/evaluation/eval_pipeline.py
+group_project/evaluation/results.md
+```
 
-| Thành viên | MSSV | Nhiệm vụ | Trạng thái |
-|-----------|------|----------|------------|
-| | | | |
-| | | | |
-| | | | |
-| | | | |
+## Chạy local
 
----
+Từ thư mục gốc repository:
 
-## Hướng Dẫn Chạy
-
-```bash
-# Cài đặt dependencies
+```powershell
+.\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-
-# Chạy app
-streamlit run app.py
-# hoặc
-chainlit run app.py
+python app.py
 ```
 
----
+Mở `http://127.0.0.1:8000`. Có thể đổi địa chỉ bằng `RAG_HOST` và `RAG_PORT`.
 
-## Lưu ý
+Các biến môi trường tùy chọn trong `.env`:
 
-Hãy giữ lại repo này nếu như bạn học track 3 giai đoạn 2, chúng ta sẽ phát triển tiếp dự án lên knowledge graph để khắc phục các câu hỏi hóc búa khi có các câu hỏi khó.
+```dotenv
+OPENROUTER_API_KEY=...
+LLM_MODEL=openai/gpt-4o-mini
+PAGEINDEX_API_KEY=...
+RAG_PORT=8000
+```
+
+Không có LLM key, ứng dụng vẫn trả evidence extractive kèm citation. PageIndex chỉ hoạt
+động sau khi tài khoản đã có tài liệu; nếu PageIndex rỗng, Task 9 trả hybrid evidence
+với metadata `fallback_attempted=true`.
+
+## API
+
+| Method | Endpoint | Mục đích |
+|---|---|---|
+| `GET` | `/` | Giao diện HTML |
+| `GET` | `/api/health` | Trạng thái Chroma index và cấu hình LLM |
+| `GET` | `/api/history` | Lịch sử của `X-Session-ID` |
+| `POST` | `/api/chat` | Hỏi đáp RAG; nhận `message`, `session_id`, `top_k` |
+| `DELETE` | `/api/session/<id>` | Xóa hội thoại hiện tại |
+
+Ví dụ request:
+
+```json
+{
+  "message": "Điều kiện duy trì học bổng đầu vào là gì?",
+  "session_id": "demo-session-001",
+  "top_k": 5
+}
+```
+
+Memory là in-memory, có TTL 6 giờ, tối đa 200 session và 12 lượt mỗi session. Cấu
+hình này phù hợp demo local; production nhiều worker nên chuyển store sang Redis.
+
+## Evaluation
+
+### Offline regression
+
+Chạy đủ 20 câu, hai config và tạo lại `results.md` cùng `latest_results.json`:
+
+```powershell
+$env:HF_HUB_OFFLINE="1"
+$env:TRANSFORMERS_OFFLINE="1"
+python -m group_project.evaluation.eval_pipeline
+```
+
+Chế độ này dùng deterministic proxy metrics và extractive generation, phù hợp kiểm
+tra nhanh sau mỗi thay đổi. Báo cáo luôn ghi rõ `judge=local` để không nhầm với điểm
+LLM judge.
+
+### Official RAGAS
+
+```powershell
+pip install -r requirements-eval.txt
+python -m group_project.evaluation.eval_pipeline --judge ragas --generation llm
+```
+
+RAGAS collections API chấm đủ bốn metric:
+
+- Faithfulness
+- Answer Relevance
+- Context Recall
+- Context Precision
+
+Judge dùng `OPENROUTER_API_KEY` hoặc `OPENAI_API_KEY`; Answer Relevance dùng embedding
+multilingual local. Một lượt đầy đủ gọi judge nhiều lần, vì vậy cần kiểm tra quota trước
+buổi demo. Có thể smoke test bằng `--limit 2`, nhưng báo cáo cuối phải chạy đủ 15+ câu.
+
+Trên Windows nên chạy official RAGAS bằng Python 3.11-3.13. Python 3.14 hiện chưa có
+wheel `scikit-network`, nên `pip` sẽ yêu cầu C++ Build Tools; chatbot và local evaluation
+không phụ thuộc gói này và vẫn chạy trên Python 3.14.
+
+## Kiểm thử
+
+```powershell
+pytest tests/test_individual.py tests/test_group_project.py -v
+```
+
+## Phân công
+
+| Thành viên | MSSV | Phạm vi | Trạng thái |
+|---|---|---|---|
+| Phạm Văn Sâm | 2A202601837 | Data pipeline Task 1-4, retrieval Task 5-9, generation Task 10, Flask web và evaluation | Hoàn thành |
+
+Nhóm cập nhật thêm thành viên và phần việc thực tế trước khi nộp repository chung.
+
+## Giới hạn hiện tại
+
+- Một số PDF scan tạo Markdown ngắn; cần OCR tốt hơn rồi rebuild Chroma.
+- PageIndex remote phải được upload tài liệu riêng trước khi fallback thật sự có kết quả.
+- Citation xác nhận nguồn chunk, không thay thế việc đọc văn bản chính thức mới nhất.

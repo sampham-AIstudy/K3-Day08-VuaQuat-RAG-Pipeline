@@ -1,17 +1,162 @@
 [
   {
-    "question": "Học phí hàng năm của chương trình Business tại RMIT Vietnam là bao nhiêu?",
-    "expected_answer": "Khoảng 375.840.000 VND mỗi năm (tùy chương trình cụ thể).",
-    "expected_context": "Trang Tuition Fees, mục Undergraduate Programs"
+    "id": "registration_open_2026",
+    "category": "course_registration",
+    "question": "Cổng đăng ký học phần Spring 2026 mở vào thời điểm nào?",
+    "expected_answer": "Cổng SIS mở lúc 14:00 ngày 18/12/2025.",
+    "expected_context": "The SIS course registration portal will officially open at 2:00PM on December 18, 2025.",
+    "expected_sources": ["registrar-spring-2026-course-registration.md"]
   },
   {
-    "question": "Học phí được thanh toán theo hình thức nào?",
-    "expected_answer": "Thanh toán theo từng học kỳ, tính theo từng môn học đã đăng ký.",
-    "expected_context": "Trang Tuition Fees, mục Payment Structure"
+    "id": "registration_schedule_release",
+    "category": "course_registration",
+    "question": "Lịch học Spring 2026 được công bố trên SIS trong khoảng ngày nào?",
+    "expected_answer": "Lịch học được công bố trên SIS từ ngày 15 đến ngày 17/12/2025.",
+    "expected_context": "The Spring 2026 class schedule will be officially published on the SIS system between December 15 and December 17, 2025.",
+    "expected_sources": ["registrar-spring-2026-course-registration.md"]
   },
   {
-    "question": "Trường có cung cấp ký túc xá trong khuôn viên không?",
-    "expected_answer": "Không — trường không cung cấp chỗ ở trong khuôn viên, nhưng có đội ngũ hỗ trợ sinh viên tìm chỗ ở gần trường.",
-    "expected_context": "Trang Accommodation Services"
+    "id": "registration_md_vincore",
+    "category": "course_registration",
+    "question": "Sinh viên MD có phải tự đăng ký các học phần VinCore không?",
+    "expected_answer": "Có. Các môn chuyên ngành MD được Registrar sắp xếp trước, nhưng sinh viên MD vẫn phải tự đăng ký VinCore trên SIS theo kế hoạch học tập.",
+    "expected_context": "MD students are not required to register for their major courses that have been pre-arranged by REG. However, MD students are still responsible for independently registering their VinCore courses via the SIS system.",
+    "expected_sources": ["registrar-spring-2026-course-registration.md"]
+  },
+  {
+    "id": "scholarship_subsidy_35",
+    "category": "scholarship",
+    "question": "Sinh viên nhập học VinUni giai đoạn 2025-2030 được trợ giá học phí bao nhiêu?",
+    "expected_answer": "Sinh viên được Vingroup trợ giá 35% học phí trong toàn bộ thời gian học.",
+    "expected_context": "From 2025 to 2030, all students enrolling at VinUniversity will be granted a 35% tuition subsidy, applied for the full duration of their studies.",
+    "expected_sources": ["undergraduate-scholarship-program-2026-2027.md", "admissions-vinuni-edu-vn-tuition-fee-undergraduate-4fb66f1423.md"]
+  },
+  {
+    "id": "scholarship_president",
+    "category": "scholarship",
+    "question": "President's Excellence Scholarship chi trả những khoản nào?",
+    "expected_answer": "Đây là học bổng toàn phần, bao gồm 100% học phí và chi phí sinh hoạt.",
+    "expected_context": "President’s Excellence Scholarship: Full-ride scholarship (Covers 100% of tuition and living expenses).",
+    "expected_sources": ["undergraduate-scholarship-program-2026-2027.md"]
+  },
+  {
+    "id": "scholarship_levels",
+    "category": "scholarship",
+    "question": "Dean's Distinction và Discipline's Honor Scholarship hỗ trợ bao nhiêu phần trăm học phí?",
+    "expected_answer": "Dean's Distinction hỗ trợ 80% hoặc 90%; Discipline's Honor hỗ trợ 50%, 60% hoặc 70% học phí.",
+    "expected_context": "Dean’s Distinction Scholarship: Covers 80% and 90% of tuition. Discipline’s Honor Scholarship: Covers 50%, 60%, and 70% of tuition.",
+    "expected_sources": ["undergraduate-scholarship-program-2026-2027.md"]
+  },
+  {
+    "id": "scholarship_gpa_downgrade",
+    "category": "scholarship",
+    "question": "GPA năm học từ 0.0 đến 2.49 ảnh hưởng thế nào tới học bổng đầu vào?",
+    "expected_answer": "Học bổng bị tự động hạ một mức theo chương trình học bổng hiện hành.",
+    "expected_context": "Automatic Downgrade (1 level – based on current scholarship scheme of the academic year) – Applied if the Academic Year GPA is between 0.0 – 2.49.",
+    "expected_sources": ["policy-vinuni-edu-vn-all-policies-criteria-to-maintain-the-entry-scholarship-and-financial-3e4a82b358.md"]
+  },
+  {
+    "id": "scholarship_vinschool_renewal",
+    "category": "scholarship",
+    "question": "Học bổng Vinschool-VinUni 5% có yêu cầu gia hạn hằng năm không?",
+    "expected_answer": "Không có yêu cầu bổ sung; học bổng được tự động gia hạn.",
+    "expected_context": "Vinschool-VinUni Scholarship 5% No requirements – automatic renewal.",
+    "expected_sources": ["policy-vinuni-edu-vn-all-policies-criteria-to-maintain-the-entry-scholarship-and-financial-3e4a82b358.md"]
+  },
+  {
+    "id": "course_withdrawal_w",
+    "category": "academic_regulations",
+    "question": "Rút học phần sau thời gian add/drop có bị điểm phạt không?",
+    "expected_answer": "Không bị điểm phạt, nhưng học phần được ghi điểm W (Withdrawal) trên bảng điểm.",
+    "expected_context": "Students may withdraw from a course after the add/drop period has ended with no grade penalty. Students will receive a Withdrawal – W grade on their transcript.",
+    "expected_sources": ["policy-vinuni-edu-vn-all-policies-academic-regulations-for-full-time-undergraduate-program-23c2d9ed4a.md", "academic-regulations-vinuni.md"]
+  },
+  {
+    "id": "course_withdrawal_deadline",
+    "category": "academic_regulations",
+    "question": "Sinh viên được rút học phần trước khi hoàn thành tối đa bao nhiêu phần trăm thời lượng môn học?",
+    "expected_answer": "Việc rút học phần phải diễn ra trước khi hoàn thành quá 30% thời lượng học của môn.",
+    "expected_context": "Withdrawal from a course is permitted after the course dropping period and must occur before completing no more than 30% of the study time for that course.",
+    "expected_sources": ["policy-vinuni-edu-vn-all-policies-academic-regulations-for-full-time-undergraduate-program-23c2d9ed4a.md", "academic-regulations-vinuni.md"]
+  },
+  {
+    "id": "course_withdrawal_credit_limit",
+    "category": "academic_regulations",
+    "question": "Tổng số tín chỉ tối đa được phép rút trong toàn chương trình là bao nhiêu?",
+    "expected_answer": "Sinh viên được rút tối đa 18 tín chỉ trong toàn bộ chương trình.",
+    "expected_context": "The withdrawal limit policy allows students to withdraw from a maximum of 18 credits over the entire program of study.",
+    "expected_sources": ["policy-vinuni-edu-vn-all-policies-academic-regulations-for-full-time-undergraduate-program-23c2d9ed4a.md", "academic-regulations-vinuni.md"]
+  },
+  {
+    "id": "transfer_credit_gpa",
+    "category": "credit_transfer",
+    "question": "Tín chỉ chuyển đổi có được tính vào GPA và hiển thị thế nào trên bảng điểm VinUni?",
+    "expected_answer": "Thông thường tín chỉ chuyển đổi không tính vào GPA và được ghi bằng điểm T - Transfer, không ghi điểm thực tế từ trường khác.",
+    "expected_context": "Transfer credits normally do not count in the calculation of a student’s GPA. Transfer credit accepted is reflected on the VinUniversity transcript with a grade of T – Transfer.",
+    "expected_sources": ["policy-vinuni-edu-vn-all-policies-academic-regulations-for-full-time-undergraduate-program-23c2d9ed4a.md", "academic-regulations-vinuni.md"]
+  },
+  {
+    "id": "transfer_credit_exchange",
+    "category": "credit_transfer",
+    "question": "Sinh viên trao đổi cần làm gì để chuyển đổi tín chỉ trước và sau khi đi?",
+    "expected_answer": "Trước khi đi, sinh viên nộp hồ sơ phê duyệt trước cho Registrar và đơn vị học thuật; khi trở về, nộp bảng điểm chính thức để xử lý chuyển đổi.",
+    "expected_context": "Students should submit the credit transfer pre-approval applications to the Office of Registrar and respective academic units prior to their departure. When students return, they should submit the official transcripts.",
+    "expected_sources": ["policy-vinuni-edu-vn-all-policies-academic-regulations-for-full-time-undergraduate-program-23c2d9ed4a.md", "registrar-vinuni-edu-vn-academics-transfer-credit-d86dd369f6.md"]
+  },
+  {
+    "id": "graduation_application_dates",
+    "category": "graduation",
+    "question": "Sinh viên tốt nghiệp năm 2026 nộp đơn xét tốt nghiệp và xác minh thông tin trong thời gian nào?",
+    "expected_answer": "Từ ngày 06/04 đến ngày 06/05/2026.",
+    "expected_context": "Graduation Review Application & Information Verification: Students submit graduation review applications, 06 April – 06 May 2026.",
+    "expected_sources": ["registrar-undergraduate-graduation-review-2026.md"]
+  },
+  {
+    "id": "graduation_documents_dates",
+    "category": "graduation",
+    "question": "Năm 2026, khi nào có giấy chứng nhận tốt nghiệp tạm thời và khi nào nhận bộ hồ sơ bằng chính thức?",
+    "expected_answer": "Giấy chứng nhận tạm thời được cấp từ 17/08/2026; bộ hồ sơ gồm bằng và bảng điểm chính thức được bàn giao từ 15/09/2026.",
+    "expected_context": "Issuance of Temporary Graduation Certificates: From 17 August 2026. Handover of Graduation Package (Degree & Official Transcript): From 15 September 2026.",
+    "expected_sources": ["registrar-undergraduate-graduation-review-2026.md"]
+  },
+  {
+    "id": "transcript_fee",
+    "category": "registrar_services",
+    "question": "Phí yêu cầu mỗi bản bảng điểm hoặc giấy xác nhận tiêu chuẩn là bao nhiêu?",
+    "expected_answer": "Phí là 50.000 VND cho mỗi bản tài liệu.",
+    "expected_context": "Each document (all types) 50,000 VND / copy. Applies to all standard documents: transcripts, certifications, letters.",
+    "expected_sources": ["registrar-vinuni-edu-vn-academics-request-transcripts-certifications-a4ab3afe63.md"]
+  },
+  {
+    "id": "unofficial_transcript",
+    "category": "registrar_services",
+    "question": "Sinh viên tải bảng điểm không chính thức ở đâu và có thể chứng thực bản đó không?",
+    "expected_answer": "Có thể tải trên Student Portal, nhưng bảng điểm không chính thức không thể được chứng thực.",
+    "expected_context": "Unofficial transcripts are available for download on your Student Portal and cannot be certified.",
+    "expected_sources": ["registrar-vinuni-edu-vn-academics-request-transcripts-certifications-a4ab3afe63.md"]
+  },
+  {
+    "id": "retention_fee",
+    "category": "finance",
+    "question": "Phí giữ học bổng hoặc hỗ trợ tài chính là bao nhiêu và có được hoàn lại không?",
+    "expected_answer": "Phí là 20.000.000 VND mỗi lần cho mỗi sinh viên; nhìn chung không hoàn lại hoặc chuyển nhượng, nhưng được khấu trừ khi nhập học và có một số ngoại lệ được quy định.",
+    "expected_context": "Retention fee confirms a Scholarship, Tuition Fee Incentive, or Financial Aid award. Fee: 20,000,000 VND per time per student. This fee is not refundable or transferable, but deductible from tuition fees upon enrollment, subject to stated exceptions.",
+    "expected_sources": ["policy-vinuni-edu-vn-all-policies-financial-regulations-and-tariff-for-student-2-cfea2b34b3.md"]
+  },
+  {
+    "id": "dormitory_refund",
+    "category": "accommodation",
+    "question": "Phí ký túc xá được hoàn lại trong trường hợp nào?",
+    "expected_answer": "Phí được hoàn tương ứng thời gian không ở vì lý do khách quan từ VinUni; không hoàn cho lý do chủ quan, kể cả bị kỷ luật. Trường hợp tự nguyện thôi học đã được duyệt áp dụng tỷ lệ hoàn như học phí.",
+    "expected_context": "Dormitory fee is refundable for the period a student has not stayed due to objective reasons from VinUniversity, and not refundable for subjective reasons including discipline. Approved voluntary withdrawal uses the tuition fee refund rate.",
+    "expected_sources": ["policy-vinuni-edu-vn-all-policies-financial-regulations-and-tariff-for-student-2-cfea2b34b3.md"]
+  },
+  {
+    "id": "tuition_fixed_during_course",
+    "category": "finance",
+    "question": "Học phí của sinh viên có thay đổi trong quá trình học hoặc thời gian bảo lưu không?",
+    "expected_answer": "Học phí không thay đổi trong suốt khóa học, kể cả thời gian bảo lưu; các khoản phí khác có thể thay đổi theo chính sách và pháp luật.",
+    "expected_context": "A student’s tuition fee does not change during the course, including the retention period. The remaining fees can be changed in accordance with VinUniversity policy and the laws of Vietnam.",
+    "expected_sources": ["policy-vinuni-edu-vn-all-policies-financial-regulations-and-tariff-for-student-2-cfea2b34b3.md"]
   }
 ]

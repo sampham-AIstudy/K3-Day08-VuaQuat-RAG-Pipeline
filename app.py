@@ -1,151 +1,254 @@
-"""
-RAG Chatbot — University Services (Starter Template)
-Streamlit app kết nối RAG Retrieval (Task 9) và Generation (Task 10).
+"""Flask web application for the VinUniversity RAG assistant.
 
-Chạy:
-    streamlit run app.py
+Run from the repository root:
+
+    python app.py
+
+The browser UI is plain HTML/CSS/JavaScript. Retrieval and generation are
+provided by Task 9 and Task 10; conversation state is kept per browser session.
 """
+
+from __future__ import annotations
 
 import os
-import sys
+import re
+import threading
+import time
+import uuid
+from collections import OrderedDict
 from pathlib import Path
+from typing import Any
 
-import streamlit as st
 from dotenv import load_dotenv
+from flask import Flask, jsonify, render_template, request
 
-load_dotenv()
+from src.task10_generation import generate_with_citation
 
-# Thêm project root vào sys.path để import các task từ src/
-PROJECT_ROOT = Path(__file__).parent
-sys.path.insert(0, str(PROJECT_ROOT))
 
-# =============================================================================
-# PAGE CONFIG
-# =============================================================================
+PROJECT_ROOT = Path(__file__).resolve().parent
+WEB_ROOT = PROJECT_ROOT / "group_project" / "web"
+load_dotenv(PROJECT_ROOT / ".env")
 
-st.set_page_config(
-    page_title="University Services RAG Chatbot",
-    page_icon="🎓",
-    layout="wide",
-    initial_sidebar_state="expanded",
+MAX_MESSAGE_LENGTH = 2_000
+MAX_SESSIONS = 200
+MAX_TURNS_PER_SESSION = 12
+SESSION_TTL_SECONDS = 6 * 60 * 60
+SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
+
+app = Flask(
+    __name__,
+    template_folder=str(WEB_ROOT / "templates"),
+    static_folder=str(WEB_ROOT / "static"),
 )
+app.config["MAX_CONTENT_LENGTH"] = 32 * 1024
+app.json.ensure_ascii = False
 
-# =============================================================================
-# SIDEBAR — INFO & SETTINGS
-# =============================================================================
 
-with st.sidebar:
-    st.title("🎓 University Services RAG")
-    st.caption("Trợ lý hỏi đáp về dịch vụ và chính sách đại học (học phí, học bổng, ký túc xá, thư viện)")
+@app.after_request
+def add_utf8_charset(response):
+    """Make JSON decoding unambiguous for browsers and Windows CLI clients."""
+    if response.mimetype == "application/json":
+        response.headers["Content-Type"] = "application/json; charset=utf-8"
+    return response
 
-    st.divider()
 
-    st.subheader("💡 Câu hỏi gợi ý")
-    suggestions = [
-        "Học phí tại RMIT Vietnam là bao nhiêu?",
-        "Làm sao để đặt phòng học nhóm ở thư viện?",
-        "Điều kiện xin học bổng Academic Achievement?",
-        "Dịch vụ hỗ trợ chỗ ở cho sinh viên như thế nào?",
-        "Cách đăng ký học phần qua myRMIT?",
+class ConversationStore:
+    """Small bounded in-memory store suitable for a local classroom demo."""
+
+    def __init__(self) -> None:
+        self._sessions: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._lock = threading.RLock()
+
+    def _prune(self) -> None:
+        now = time.time()
+        expired = [
+            session_id
+            for session_id, session in self._sessions.items()
+            if now - session["updated_at"] > SESSION_TTL_SECONDS
+        ]
+        for session_id in expired:
+            self._sessions.pop(session_id, None)
+        while len(self._sessions) > MAX_SESSIONS:
+            self._sessions.popitem(last=False)
+
+    def get(self, session_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            self._prune()
+            session = self._sessions.get(session_id)
+            if not session:
+                return []
+            session["updated_at"] = time.time()
+            self._sessions.move_to_end(session_id)
+            return [dict(message) for message in session["messages"]]
+
+    def append_turn(
+        self,
+        session_id: str,
+        user_message: str,
+        assistant_message: str,
+        sources: list[dict[str, Any]],
+    ) -> None:
+        with self._lock:
+            session = self._sessions.setdefault(
+                session_id, {"messages": [], "updated_at": time.time()}
+            )
+            session["messages"].extend(
+                [
+                    {"role": "user", "content": user_message},
+                    {
+                        "role": "assistant",
+                        "content": assistant_message,
+                        "sources": sources,
+                    },
+                ]
+            )
+            session["messages"] = session["messages"][-MAX_TURNS_PER_SESSION * 2 :]
+            session["updated_at"] = time.time()
+            self._sessions.move_to_end(session_id)
+            self._prune()
+
+    def clear(self, session_id: str) -> None:
+        with self._lock:
+            self._sessions.pop(session_id, None)
+
+
+conversations = ConversationStore()
+pipeline_lock = threading.RLock()
+
+
+def _session_id(payload: dict[str, Any] | None = None) -> str:
+    candidate = ""
+    if payload:
+        candidate = str(payload.get("session_id", "")).strip()
+    if not candidate:
+        candidate = request.headers.get("X-Session-ID", "").strip()
+    if candidate and SESSION_ID_RE.fullmatch(candidate):
+        return candidate
+    return uuid.uuid4().hex
+
+
+def _source_name(metadata: dict[str, Any], rank: int) -> str:
+    source = (
+        metadata.get("source")
+        or metadata.get("document")
+        or metadata.get("remote_name")
+        or f"Tài liệu {rank}"
+    )
+    return str(source).replace("\\", "/").split("/")[-1]
+
+
+def _serialize_sources(sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    serialized: list[dict[str, Any]] = []
+    for rank, source in enumerate(sources, start=1):
+        metadata = dict(source.get("metadata") or {})
+        content = " ".join(str(source.get("content", "")).split())
+        score = source.get("score", 0.0)
+        url = metadata.get("url") or metadata.get("source_url") or metadata.get("original_url")
+        serialized.append(
+            {
+                "rank": rank,
+                "title": _source_name(metadata, rank),
+                "path": str(metadata.get("source") or metadata.get("document") or ""),
+                "url": str(url) if isinstance(url, str) and url.startswith(("http://", "https://")) else None,
+                "type": str(metadata.get("type") or "document"),
+                "score": round(float(score), 6) if isinstance(score, (int, float)) else 0.0,
+                "excerpt": content[:700] + ("..." if len(content) > 700 else ""),
+            }
+        )
+    return serialized
+
+
+@app.get("/")
+def index():
+    return render_template("index.html")
+
+
+@app.get("/api/health")
+def health():
+    manifest = PROJECT_ROOT / "chroma_db" / "index_manifest.json"
+    return jsonify(
+        {
+            "status": "ok" if manifest.exists() else "degraded",
+            "index_ready": manifest.exists(),
+            "llm_configured": bool(
+                os.getenv("OPENROUTER_API_KEY", "").strip()
+                or os.getenv("OPENAI_API_KEY", "").strip()
+            ),
+        }
+    )
+
+
+@app.get("/api/history")
+def history():
+    session_id = _session_id()
+    return jsonify({"session_id": session_id, "messages": conversations.get(session_id)})
+
+
+@app.delete("/api/session/<session_id>")
+def clear_session(session_id: str):
+    if not SESSION_ID_RE.fullmatch(session_id):
+        return jsonify({"error": "session_id không hợp lệ"}), 400
+    conversations.clear(session_id)
+    return jsonify({"status": "cleared", "session_id": session_id})
+
+
+@app.post("/api/chat")
+def chat():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Body phải là JSON object"}), 400
+
+    message = payload.get("message")
+    if not isinstance(message, str) or not message.strip():
+        return jsonify({"error": "Câu hỏi không được để trống"}), 400
+    message = message.strip()
+    if len(message) > MAX_MESSAGE_LENGTH:
+        return jsonify({"error": f"Câu hỏi tối đa {MAX_MESSAGE_LENGTH} ký tự"}), 400
+
+    top_k = payload.get("top_k", 5)
+    if isinstance(top_k, bool) or not isinstance(top_k, int) or not 3 <= top_k <= 10:
+        return jsonify({"error": "top_k phải là số nguyên từ 3 đến 10"}), 400
+
+    session_id = _session_id(payload)
+    prior_messages = conversations.get(session_id)
+    history_for_model = [
+        {"role": item["role"], "content": item["content"]}
+        for item in prior_messages[-8:]
     ]
-    for s in suggestions:
-        if st.button(s, use_container_width=True, key=f"sug_{s[:20]}"):
-            st.session_state["pending_query"] = s
 
-    st.divider()
-    st.subheader("⚙️ Thiết lập")
-    top_k = st.slider("Số chunks retrieval (top_k)", 3, 10, 5)
+    try:
+        # Chroma and the local embedding model are shared process resources.
+        with pipeline_lock:
+            result = generate_with_citation(
+                message,
+                top_k=top_k,
+                conversation_history=history_for_model,
+            )
+    except Exception as exc:
+        app.logger.exception("RAG pipeline failed")
+        return jsonify({"error": f"Pipeline tạm thời không khả dụng: {type(exc).__name__}"}), 500
 
-    st.divider()
-    st.caption("**Kiến trúc hệ thống:**")
-    st.caption("Hybrid Retrieval (Semantic + BM25) → RRF Rerank → PageIndex Fallback → LLM Generation có Citation")
+    answer = str(result.get("answer") or "Không tìm thấy câu trả lời phù hợp.")
+    sources = _serialize_sources(result.get("sources") or [])
+    conversations.append_turn(session_id, message, answer, sources)
+    return jsonify(
+        {
+            "session_id": session_id,
+            "answer": answer,
+            "sources": sources,
+            "retrieval_source": result.get("retrieval_source", "none"),
+            "generation_mode": result.get("generation_mode", "unknown"),
+            "resolved_query": result.get("resolved_query", message),
+        }
+    )
 
-# =============================================================================
-# SESSION STATE
-# =============================================================================
 
-if "messages" not in st.session_state:
-    st.session_state.messages = []
-if "pending_query" not in st.session_state:
-    st.session_state.pending_query = None
+@app.errorhandler(413)
+def request_too_large(_error):
+    return jsonify({"error": "Request quá lớn"}), 413
 
-# =============================================================================
-# MAIN CHAT AREA
-# =============================================================================
 
-st.title("🎓 University Services RAG Chatbot")
-st.caption("Hệ thống hỏi đáp thông tin dịch vụ đại học (Học phí, Học bổng, Ký túc xá, Thư viện)")
-
-# Hiển thị lịch sử chat
-for msg in st.session_state.messages:
-    with st.chat_message(msg["role"]):
-        st.markdown(msg["content"])
-        if msg["role"] == "assistant" and "sources" in msg and msg["sources"]:
-            with st.expander(f"📚 Nguồn tham khảo ({len(msg['sources'])} chunks)"):
-                for i, src in enumerate(msg["sources"], 1):
-                    meta = src.get("metadata", {})
-                    source_name = meta.get("source", "Unknown")
-                    doc_type = meta.get("type", "unknown")
-                    score = src.get("score", 0)
-                    st.markdown(f"**[{i}] {source_name}** `{doc_type}` | score: `{score:.4f}`")
-                    st.text(src.get("content", "")[:300] + "...")
-                    st.divider()
-
-# =============================================================================
-# QUERY HANDLING
-# =============================================================================
-
-# Xử lý khi bấm nút gợi ý hoặc nhập câu hỏi mới
-user_input = st.chat_input("Nhập câu hỏi của bạn về chính sách/dịch vụ đại học...")
-query = user_input or st.session_state.pending_query
-
-if query:
-    st.session_state.pending_query = None
-
-    # Hiển thị câu hỏi của user
-    st.session_state.messages.append({"role": "user", "content": query})
-    with st.chat_message("user"):
-        st.markdown(query)
-
-    # Sinh câu trả lời từ RAG Pipeline
-    with st.chat_message("assistant"):
-        with st.spinner("Đang tìm kiếm tài liệu và tổng hợp câu trả lời..."):
-            try:
-                # TODO (Học viên): Tích hợp hàm sinh câu trả lời từ Task 10
-                # Ví dụ:
-                # from src.task10_generation import generate_with_citation
-                # response = generate_with_citation(query, top_k=top_k)
-                # answer = response["answer"]
-                # sources = response.get("sources", [])
-
-                # Tạm thời mockup để test UI:
-                from src.task10_generation import generate_with_citation
-                response = generate_with_citation(query, top_k=top_k)
-                answer = response.get("answer", "Chưa thể trả lời.")
-                sources = response.get("sources", [])
-
-            except NotImplementedError:
-                answer = "⚠️ **Task 10 chưa được implement.** Hãy hoàn thành `src/task10_generation.py` để kết nối pipeline vào UI!"
-                sources = []
-            except Exception as e:
-                answer = f"❌ **Lỗi khi chạy RAG Pipeline:** {e}"
-                sources = []
-
-            st.markdown(answer)
-
-            if sources:
-                with st.expander(f"📚 Nguồn tham khảo ({len(sources)} chunks)"):
-                    for i, src in enumerate(sources, 1):
-                        meta = src.get("metadata", {})
-                        source_name = meta.get("source", "Unknown")
-                        doc_type = meta.get("type", "unknown")
-                        score = src.get("score", 0)
-                        st.markdown(f"**[{i}] {source_name}** `{doc_type}` | score: `{score:.4f}`")
-                        st.text(src.get("content", "")[:300] + "...")
-                        st.divider()
-
-    st.session_state.messages.append({
-        "role": "assistant",
-        "content": answer,
-        "sources": sources,
-    })
+if __name__ == "__main__":
+    host = os.getenv("RAG_HOST", "127.0.0.1")
+    port = int(os.getenv("RAG_PORT", "8000"))
+    app.run(host=host, port=port, debug=False, threaded=True)

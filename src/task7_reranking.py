@@ -1,196 +1,245 @@
+"""Task 7: rank fusion with Reciprocal Rank Fusion (RRF).
+
+RRF merges retrieval systems without comparing their incompatible raw scores.
+For a document ``d`` it computes::
+
+    RRF(d) = sum(1 / (k + rank_r(d)))
+
+``rank_r`` is one-based and ``k=60`` is the standard smoothing constant.  A
+chunk returned near the top by both semantic and TF-IDF retrieval therefore
+outranks a chunk supported by only one retriever.
+
+RRF scores represent rank consensus, not cosine relevance.  Task 9 must retain
+the original dense score when deciding whether to trigger a fallback.
 """
-Task 7 — Reranking Module.
 
-Chọn 1 trong các phương pháp:
-    - Cross-encoder reranker: Jina Reranker v2 (multilingual) hoặc Qwen3-Reranker
-    - MMR (Maximal Marginal Relevance): tự implement
-    - RRF (Reciprocal Rank Fusion): tự implement — khuyến nghị vì không cần API key
+from __future__ import annotations
 
-Nếu dùng MMR hoặc RRF, đảm bảo hiểu và giải thích được cơ chế.
-
-Lưu ý quan trọng về RRF (sẽ dùng lại ở Task 9): điểm RRF fused CHỈ phụ thuộc thứ hạng,
-không phải độ tương đồng thật. Top-1 sau khi fuse luôn xấp xỉ 1/(k+1) ≈ 0.0164 (k=60),
-bất kể nội dung đó có thật sự liên quan đến câu hỏi hay không. Đừng dùng điểm RRF để
-quyết định fallback ở Task 9 — xem ghi chú ở đó.
-"""
-
-from typing import Optional
+import argparse
+import hashlib
+from numbers import Real
+from typing import Any
 
 
-def rerank_cross_encoder(
-    query: str, candidates: list[dict], top_k: int = 5
-) -> list[dict]:
-    """
-    Rerank candidates sử dụng cross-encoder model.
-
-    Args:
-        query: Câu truy vấn
-        candidates: List of {'content': str, 'score': float, 'metadata': dict}
-        top_k: Số lượng kết quả sau rerank
-
-    Returns:
-        List of top_k candidates, re-scored và sorted by rerank_score descending.
-    """
-    # TODO: Implement cross-encoder reranking
-    #
-    # Option A: Jina Reranker API
-    # import requests
-    # response = requests.post(
-    #     "https://api.jina.ai/v1/rerank",
-    #     headers={"Authorization": f"Bearer {JINA_API_KEY}"},
-    #     json={
-    #         "model": "jina-reranker-v2-base-multilingual",
-    #         "query": query,
-    #         "documents": [c["content"] for c in candidates],
-    #         "top_n": top_k
-    #     }
-    # )
-    # reranked = response.json()["results"]
-    # return [
-    #     {**candidates[r["index"]], "score": r["relevance_score"]}
-    #     for r in reranked
-    # ]
-    #
-    # Option B: Local model (Qwen3-Reranker)
-    # from transformers import AutoModelForSequenceClassification, AutoTokenizer
-    # ...
-    raise NotImplementedError("Implement rerank_cross_encoder")
+RERANK_METHOD = "rrf"
+RRF_K = 60
 
 
-def rerank_mmr(
-    query_embedding: list[float],
-    candidates: list[dict],
-    top_k: int = 5,
-    lambda_param: float = 0.7,
-) -> list[dict]:
-    """
-    Maximal Marginal Relevance — chọn candidates vừa relevant vừa diverse.
+def _validate_positive_integer(value: int, name: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{name} must be a positive integer")
 
-    MMR = λ * sim(query, doc) - (1-λ) * max(sim(doc, selected_docs))
 
-    Args:
-        query_embedding: Vector embedding của query
-        candidates: List of {'content': str, 'score': float, 'embedding': list, 'metadata': dict}
-        top_k: Số lượng kết quả
-        lambda_param: Trade-off giữa relevance (1.0) và diversity (0.0)
+def _candidate_key(candidate: dict[str, Any]) -> str:
+    """Build a stable identity shared by dense and lexical result lists."""
+    metadata = candidate.get("metadata") or {}
+    chunk_id = metadata.get("chunk_id")
+    if chunk_id not in (None, ""):
+        return f"chunk:{chunk_id}"
 
-    Returns:
-        List of top_k candidates selected by MMR.
-    """
-    # TODO: Implement MMR
-    #
-    # selected = []
-    # remaining = list(range(len(candidates)))
-    #
-    # for _ in range(min(top_k, len(candidates))):
-    #     best_idx = None
-    #     best_score = float('-inf')
-    #
-    #     for idx in remaining:
-    #         # Relevance to query
-    #         relevance = cosine_sim(query_embedding, candidates[idx]["embedding"])
-    #
-    #         # Max similarity to already selected
-    #         max_sim_to_selected = 0
-    #         for sel_idx in selected:
-    #             sim = cosine_sim(candidates[idx]["embedding"], candidates[sel_idx]["embedding"])
-    #             max_sim_to_selected = max(max_sim_to_selected, sim)
-    #
-    #         # MMR score
-    #         mmr_score = lambda_param * relevance - (1 - lambda_param) * max_sim_to_selected
-    #
-    #         if mmr_score > best_score:
-    #             best_score = mmr_score
-    #             best_idx = idx
-    #
-    #     selected.append(best_idx)
-    #     remaining.remove(best_idx)
-    #
-    # return [candidates[i] for i in selected]
-    raise NotImplementedError("Implement rerank_mmr")
+    source = metadata.get("source")
+    chunk_index = metadata.get("chunk_index")
+    if source not in (None, "") and chunk_index is not None:
+        return f"source:{source}#chunk:{chunk_index}"
+
+    # Fallback supports simple candidates used by the lab tests and API callers.
+    normalized = " ".join(str(candidate["content"]).split())
+    return "content:" + hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def _validate_candidate(candidate: Any, location: str) -> dict[str, Any]:
+    if not isinstance(candidate, dict):
+        raise TypeError(f"{location} must be a dictionary")
+    content = candidate.get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError(f"{location} must contain non-empty 'content'")
+    metadata = candidate.get("metadata", {})
+    if metadata is not None and not isinstance(metadata, dict):
+        raise TypeError(f"{location}['metadata'] must be a dictionary")
+    return candidate
 
 
 def rerank_rrf(
-    ranked_lists: list[list[dict]], top_k: int = 5, k: int = 60
-) -> list[dict]:
+    ranked_lists: list[list[dict[str, Any]]],
+    top_k: int = 5,
+    k: int = RRF_K,
+) -> list[dict[str, Any]]:
+    """Fuse multiple ranked candidate lists using one-based RRF ranks.
+
+    A duplicate inside the same ranked list contributes only once, preventing a
+    buggy retriever from inflating a document's score.  Duplicates across lists
+    contribute once per retriever, which is the intended consensus signal.
+
+    Returned candidates preserve the original content and metadata and add:
+
+    * ``score`` / ``rrf_score``: fused RRF score;
+    * ``original_scores``: raw retrieval scores, retained only for diagnostics;
+    * ``rrf_ranks``: one-based ranks that contributed to the fused score;
+    * ``matched_rankers``: number of result lists containing the candidate.
     """
-    Reciprocal Rank Fusion — gộp kết quả từ nhiều ranker.
+    _validate_positive_integer(top_k, "top_k")
+    _validate_positive_integer(k, "k")
+    if not isinstance(ranked_lists, list):
+        raise TypeError("ranked_lists must be a list of ranked lists")
+    if not ranked_lists:
+        return []
 
-    RRF(d) = Σ 1 / (k + rank_r(d))
+    fused: dict[str, dict[str, Any]] = {}
+    first_seen_counter = 0
 
-    Args:
-        ranked_lists: List of ranked result lists (mỗi list từ 1 ranker)
-        top_k: Số lượng kết quả cuối cùng
-        k: Smoothing constant (default=60, từ paper Cormack et al. 2009)
+    for list_index, ranked_list in enumerate(ranked_lists):
+        if not isinstance(ranked_list, list):
+            raise TypeError(f"ranked_lists[{list_index}] must be a list")
 
-    Returns:
-        List of top_k candidates sorted by RRF score descending.
-    """
-    # TODO: Implement RRF
-    #
-    # rrf_scores = {}  # content -> score
-    # content_map = {}  # content -> full dict
-    #
-    # for ranked_list in ranked_lists:
-    #     for rank, item in enumerate(ranked_list, 1):
-    #         key = item["content"]
-    #         rrf_scores[key] = rrf_scores.get(key, 0) + 1 / (k + rank)
-    #         content_map[key] = item
-    #
-    # # Sort by RRF score
-    # sorted_items = sorted(rrf_scores.items(), key=lambda x: x[1], reverse=True)
-    #
-    # results = []
-    # for content, score in sorted_items[:top_k]:
-    #     item = content_map[content].copy()
-    #     item["score"] = score
-    #     results.append(item)
-    #
-    # return results
-    raise NotImplementedError("Implement rerank_rrf")
+        seen_in_list: set[str] = set()
+        for rank, raw_candidate in enumerate(ranked_list, start=1):
+            candidate = _validate_candidate(
+                raw_candidate, f"ranked_lists[{list_index}][{rank - 1}]"
+            )
+            key = _candidate_key(candidate)
+            if key in seen_in_list:
+                continue
+            seen_in_list.add(key)
+
+            contribution = 1.0 / (k + rank)
+            if key not in fused:
+                base_candidate = dict(candidate)
+                base_candidate["metadata"] = dict(candidate.get("metadata") or {})
+                fused[key] = {
+                    "candidate": base_candidate,
+                    "rrf_score": 0.0,
+                    "rrf_ranks": [],
+                    "original_scores": [],
+                    "contributions": [],
+                    "best_rank": rank,
+                    "first_seen": first_seen_counter,
+                }
+                first_seen_counter += 1
+
+            record = fused[key]
+            record["rrf_score"] += contribution
+            record["rrf_ranks"].append(rank)
+            record["best_rank"] = min(record["best_rank"], rank)
+            record["contributions"].append(
+                {
+                    "ranker_index": list_index,
+                    "rank": rank,
+                    "contribution": contribution,
+                }
+            )
+
+            original_score = candidate.get("score")
+            if isinstance(original_score, Real) and not isinstance(original_score, bool):
+                record["original_scores"].append(float(original_score))
+
+            # Merge non-conflicting metadata from later retrievers.
+            merged_metadata = record["candidate"]["metadata"]
+            for metadata_key, metadata_value in (candidate.get("metadata") or {}).items():
+                merged_metadata.setdefault(metadata_key, metadata_value)
+
+    ordered = sorted(
+        fused.values(),
+        key=lambda record: (
+            -record["rrf_score"],
+            record["best_rank"],
+            record["first_seen"],
+        ),
+    )
+
+    results: list[dict[str, Any]] = []
+    for record in ordered[:top_k]:
+        item = dict(record["candidate"])
+        score = round(float(record["rrf_score"]), 12)
+        item.update(
+            {
+                "score": score,
+                "rrf_score": score,
+                "original_scores": record["original_scores"],
+                "rrf_ranks": record["rrf_ranks"],
+                "matched_rankers": len(record["rrf_ranks"]),
+                "rrf_contributions": record["contributions"],
+            }
+        )
+        results.append(item)
+    return results
 
 
-# =============================================================================
-# Main rerank interface
-# =============================================================================
+def _coerce_ranked_lists(candidates: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Accept the lab's flat contract plus multi-list input used by hybrid RAG."""
+    if not isinstance(candidates, list):
+        raise TypeError("candidates must be a list")
+    if not candidates:
+        return []
+
+    if all(isinstance(candidate, dict) for candidate in candidates):
+        return [candidates]
+    if all(isinstance(candidate, list) for candidate in candidates):
+        return candidates  # type: ignore[return-value]
+    raise TypeError("candidates must be either a flat list or a list of ranked lists")
+
 
 def rerank(
     query: str,
-    candidates: list[dict],
+    candidates: list[dict[str, Any]],
     top_k: int = 5,
-    method: str = "rrf",  # "cross_encoder" | "mmr" | "rrf"
-) -> list[dict]:
-    """
-    Unified reranking interface.
+    method: str = RERANK_METHOD,
+) -> list[dict[str, Any]]:
+    """Re-score and reorder candidates with RRF.
 
-    Args:
-        query: Câu truy vấn
-        candidates: Danh sách candidates từ retrieval
-        top_k: Số lượng kết quả sau rerank
-        method: Phương pháp reranking
-
-    Returns:
-        List of top_k reranked candidates.
+    ``query`` is validated for API consistency but is intentionally not used by
+    RRF, which depends only on ranks.  Pass ``[dense_results, lexical_results]``
+    for true hybrid fusion.  A flat list is treated as one ranked list, preserving
+    its order while converting its scores to the RRF scale.
     """
-    if method == "cross_encoder":
-        return rerank_cross_encoder(query, candidates, top_k)
-    elif method == "mmr":
-        # Cần query_embedding - embed query trước
-        raise NotImplementedError("Call rerank_mmr with query_embedding")
-    elif method == "rrf":
-        # RRF cần nhiều ranked lists - gọi riêng
-        raise NotImplementedError("Call rerank_rrf with ranked_lists")
-    else:
-        raise ValueError(f"Unknown rerank method: {method}")
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("query must be a non-empty string")
+    if method.lower() != RERANK_METHOD:
+        raise ValueError(
+            f"Unsupported reranking method '{method}'. This project uses RRF."
+        )
+    ranked_lists = _coerce_ranked_lists(candidates)
+    if not ranked_lists:
+        return []
+    return rerank_rrf(ranked_lists, top_k=top_k, k=RRF_K)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("query", nargs="?", default="tuition fee payment methods")
+    parser.add_argument("--top-k", type=int, default=5)
+    parser.add_argument(
+        "--candidate-k",
+        type=int,
+        default=10,
+        help="Candidates requested from each retriever before fusion",
+    )
+    args = parser.parse_args()
+    _validate_positive_integer(args.candidate_k, "candidate_k")
+
+    try:
+        from .task5_semantic_search import semantic_search
+        from .task6_lexical_search import lexical_search
+    except ImportError:
+        from task5_semantic_search import semantic_search  # type: ignore
+        from task6_lexical_search import lexical_search  # type: ignore
+
+    dense_results = semantic_search(args.query, top_k=args.candidate_k)
+    lexical_results = lexical_search(args.query, top_k=args.candidate_k)
+    results = rerank(
+        args.query,
+        [dense_results, lexical_results],  # type: ignore[arg-type]
+        top_k=args.top_k,
+    )
+
+    print(
+        f"RRF fusion: dense={len(dense_results)}, lexical={len(lexical_results)}, "
+        f"k={RRF_K}"
+    )
+    for rank, result in enumerate(results, start=1):
+        source = result.get("metadata", {}).get("source", "unknown")
+        ranks = result.get("rrf_ranks", [])
+        print(f"{rank}. [{result['score']:.6f}] ranks={ranks} {source}")
 
 
 if __name__ == "__main__":
-    # Test with dummy data
-    dummy_candidates = [
-        {"content": "Tuition fee payment schedule", "score": 0.8, "metadata": {}},
-        {"content": "Scholarship eligibility requirements", "score": 0.6, "metadata": {}},
-        {"content": "Library study room booking guide", "score": 0.5, "metadata": {}},
-    ]
-    results = rerank("tuition fee payment", dummy_candidates, top_k=2)
-    for r in results:
-        print(f"[{r['score']:.3f}] {r['content']}")
+    main()
