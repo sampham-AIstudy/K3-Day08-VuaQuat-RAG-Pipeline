@@ -8,6 +8,7 @@ from pathlib import Path
 
 
 STANDARDIZED_DIR = Path(__file__).parent.parent / "data" / "standardized"
+LANDING_DIR = Path(__file__).parent.parent / "data" / "landing"
 CHROMA_DIR = Path(__file__).parent.parent / "chroma_db"
 
 # Recursive splitting preserves paragraphs where possible and still handles long
@@ -42,6 +43,7 @@ def load_documents() -> list[dict]:
             continue
         relative = path.relative_to(STANDARDIZED_DIR).as_posix()
         doc_type = relative.split("/", 1)[0] if "/" in relative else "unknown"
+        pdf_path = LANDING_DIR / doc_type / f"{path.stem}.pdf"
         documents.append(
             {
                 "content": content,
@@ -50,6 +52,11 @@ def load_documents() -> list[dict]:
                     "source_path": relative,
                     "doc_type": doc_type,
                     "type": doc_type,
+                    "pdf_path": (
+                        pdf_path.relative_to(LANDING_DIR.parent).as_posix()
+                        if pdf_path.is_file()
+                        else ""
+                    ),
                 },
             }
         )

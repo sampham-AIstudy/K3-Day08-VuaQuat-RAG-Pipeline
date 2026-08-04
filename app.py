@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -61,7 +62,31 @@ def source_name(source: dict, index: int) -> str:
     )
 
 
-def render_sources(sources: list[dict]) -> None:
+def source_pdf(metadata: dict) -> Path | None:
+    relative = str(metadata.get("pdf_path", "")).strip()
+    if relative:
+        candidate = PROJECT_ROOT / relative
+        if candidate.is_file():
+            return candidate
+    source = str(metadata.get("source", ""))
+    doc_type = metadata.get("doc_type") or metadata.get("type")
+    if source and doc_type:
+        candidate = PROJECT_ROOT / "data" / "landing" / str(doc_type) / f"{Path(source).stem}.pdf"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def linkify_citations(answer: str, message_index: int) -> str:
+    """Turn [n] citations into links to the matching evidence block."""
+    return re.sub(
+        r"\[(\d+)\]",
+        lambda match: f"[[{match.group(1)}]](#source-{message_index}-{match.group(1)})",
+        answer,
+    )
+
+
+def render_sources(sources: list[dict], message_index: int) -> None:
     if not sources:
         return
     with st.expander(f"Nguồn tham khảo · {len(sources)} đoạn", expanded=False):
@@ -71,13 +96,31 @@ def render_sources(sources: list[dict]) -> None:
             section = metadata.get("section")
             backend = metadata.get("backend") or source.get("source", "hybrid")
             score = float(source.get("score", 0.0))
-            st.markdown(f"**{index}. {name}**")
+            citation_id = int(metadata.get("citation_id", index))
+            st.markdown(
+                f'<span id="source-{message_index}-{citation_id}"></span>',
+                unsafe_allow_html=True,
+            )
+            st.markdown(f"**[{citation_id}] {name}**")
             details = f"{backend} · score {score:.4f}"
             if section:
                 details += f" · {section}"
+            page = metadata.get("page") or metadata.get("page_number")
+            if page:
+                details += f" · trang {page}"
             st.markdown(f'<div class="source-label">{details}</div>', unsafe_allow_html=True)
             preview = str(source.get("content", "")).strip()
             st.text(preview[:520] + ("..." if len(preview) > 520 else ""))
+            pdf_path = source_pdf(metadata)
+            if pdf_path:
+                label = f"Tải PDF nguồn{f' · trang {page}' if page else ''}"
+                st.download_button(
+                    label,
+                    data=pdf_path.read_bytes(),
+                    file_name=pdf_path.name,
+                    mime="application/pdf",
+                    key=f"pdf-{citation_id}-{pdf_path.name}-{index}",
+                )
             if index < len(sources):
                 st.divider()
 
@@ -131,11 +174,14 @@ with st.sidebar:
 st.title("VinUniversity Services Assistant")
 st.caption("Chính sách học vụ, học phí, thư viện và hỗ trợ sinh viên")
 
-for message in st.session_state.messages:
+for message_index, message in enumerate(st.session_state.messages):
     with st.chat_message(message["role"]):
-        st.markdown(message["content"])
+        content = message["content"]
         if message["role"] == "assistant":
-            render_sources(message.get("sources", []))
+            content = linkify_citations(content, message_index)
+        st.markdown(content)
+        if message["role"] == "assistant":
+            render_sources(message.get("sources", []), message_index)
 
 typed_query = st.chat_input("Hỏi về chính sách hoặc dịch vụ VinUniversity")
 query = typed_query or st.session_state.pending_query
@@ -163,8 +209,9 @@ if query:
                 sources = []
                 status.update(label="Truy vấn thất bại", state="error")
                 st.exception(error)
-        st.markdown(answer)
-        render_sources(sources)
+        assistant_index = len(st.session_state.messages)
+        st.markdown(linkify_citations(answer, assistant_index))
+        render_sources(sources, assistant_index)
 
     st.session_state.messages.append(
         {"role": "assistant", "content": answer, "sources": sources}

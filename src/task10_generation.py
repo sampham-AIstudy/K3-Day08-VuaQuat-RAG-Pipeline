@@ -26,7 +26,7 @@ STOPWORDS = {
 
 SYSTEM_PROMPT = """Bạn là trợ lý về dịch vụ và chính sách đại học.
 Chỉ sử dụng thông tin trong context. Mỗi khẳng định thực tế phải có trích dẫn
-ngay sau khẳng định theo đúng nhãn [Source: ...] trong context. Không bịa đặt,
+ngay sau khẳng định theo đúng số nguồn [1], [2] trong context. Không bịa đặt,
 không dùng kiến thức ngoài. Nếu context không đủ, trả lời chính xác:
 'Tôi không thể xác minh thông tin này từ nguồn hiện có.' Trả lời bằng tiếng Việt."""
 
@@ -51,7 +51,8 @@ def format_context(chunks: list[dict]) -> str:
         )
         doc_type = metadata.get("doc_type") or metadata.get("type") or "unknown"
         section = metadata.get("section")
-        label = f"Source: {source}"
+        citation_id = int(metadata.get("citation_id", index))
+        label = f"{citation_id} | Source: {source}"
         if section:
             label += f", Section: {section}"
         content = str(chunk.get("content", "")).strip()
@@ -100,7 +101,8 @@ def _extractive_fallback(query: str, chunks: list[dict]) -> str:
     query_tokens = _meaningful_tokens(current_query)
     candidates = []
     for chunk_index, chunk in enumerate(chunks, start=1):
-        source = _source_name(chunk, chunk_index)
+        metadata = chunk.get("metadata", {}) or {}
+        citation_id = int(metadata.get("citation_id", chunk_index))
         for sentence_index, sentence in enumerate(
             SENTENCE_PATTERN.split(str(chunk.get("content", "")))
         ):
@@ -110,7 +112,13 @@ def _extractive_fallback(query: str, chunks: list[dict]) -> str:
             overlap = len(query_tokens & _meaningful_tokens(sentence))
             if overlap:
                 candidates.append(
-                    (overlap, float(chunk.get("score", 0.0)), -sentence_index, sentence, source)
+                    (
+                        overlap,
+                        float(chunk.get("score", 0.0)),
+                        -sentence_index,
+                        sentence,
+                        citation_id,
+                    )
                 )
     candidates.sort(reverse=True)
     if not candidates or candidates[0][0] < 2:
@@ -118,12 +126,12 @@ def _extractive_fallback(query: str, chunks: list[dict]) -> str:
 
     selected = []
     seen = set()
-    for _, _, _, sentence, source in candidates:
+    for _, _, _, sentence, citation_id in candidates:
         key = sentence.casefold()
         if key in seen:
             continue
         seen.add(key)
-        selected.append(f"{sentence} [Source: {source}]")
+        selected.append(f"{sentence} [{citation_id}]")
         if len(selected) == 3:
             break
     return "Theo tài liệu hiện có:\n\n" + "\n\n".join(selected)
@@ -173,6 +181,11 @@ def generate_with_citation(query: str, top_k: int = TOP_K) -> dict:
             "sources": [],
             "retrieval_source": "none",
             "generation_backend": "none",
+        }
+    for citation_id, chunk in enumerate(chunks, start=1):
+        chunk["metadata"] = {
+            **(chunk.get("metadata", {}) or {}),
+            "citation_id": citation_id,
         }
     context = format_context(reorder_for_llm(chunks))
     try:

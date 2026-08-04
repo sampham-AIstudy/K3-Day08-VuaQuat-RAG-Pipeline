@@ -11,6 +11,7 @@ Sản phẩm nhóm xây dựng trợ lý hỏi đáp về chính sách và dịc
 - PageIndex vectorless fallback; tự chuyển sang structural search local nếu API không khả dụng.
 - Gemini generation với citation; extractive fallback khi LLM lỗi hoặc hết quota.
 - Hiển thị tài liệu nguồn, đoạn evidence, backend retrieval và score.
+- Citation dạng `[1]`, `[2]` liên kết tới evidence tương ứng và cho phép tải đúng PDF nguồn.
 - Golden dataset 15 câu, đánh giá A/B và bốn metric RAGAS.
 
 ## Dữ Liệu
@@ -123,6 +124,8 @@ Tạo lại Chroma index sau khi corpus thay đổi:
 ```powershell
 python -m src.task4_chunking_indexing
 ```
+
+Cần chạy lại lệnh này sau khi cập nhật metadata nguồn để các chunk trong Chroma có `pdf_path`. PDF hiện được liên kết ở cấp tài liệu; liên kết tới đúng số trang chỉ xuất hiện khi chunk có thêm metadata `page_number`.
 
 `chroma_db/` là artifact local sinh lại được, không phải source of truth của corpus.
 
