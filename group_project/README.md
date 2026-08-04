@@ -1,105 +1,210 @@
-# Bài Tập Nhóm — University Services RAG Chatbot
+# VinUniversity Services RAG Chatbot
 
-## Mục Tiêu
+Sản phẩm nhóm xây dựng trợ lý hỏi đáp về chính sách và dịch vụ VinUniversity. Hệ thống thu thập tài liệu công khai, chuẩn hóa sang Markdown, kết hợp semantic search và BM25, rerank bằng RRF/Jina, fallback PageIndex và sinh câu trả lời có citation bằng Gemini.
 
-Sau khi hoàn thành bài cá nhân, nhóm ngồi lại để xây dựng **1 trong 2 sản phẩm**:
+## Tính Năng
 
----
+- Giao diện hội thoại Streamlit và lịch sử các lượt hỏi đáp.
+- Câu hỏi follow-up sử dụng hai lượt hội thoại gần nhất làm ngữ cảnh.
+- Hybrid retrieval: multilingual semantic search kết hợp BM25.
+- RRF với smoothing constant `k=60`; hỗ trợ Jina cross-encoder khi có API key.
+- PageIndex vectorless fallback; tự chuyển sang structural search local nếu API không khả dụng.
+- Gemini generation với citation; extractive fallback khi LLM lỗi hoặc hết quota.
+- Hiển thị tài liệu nguồn, đoạn evidence, backend retrieval và score.
+- Golden dataset 15 câu, đánh giá A/B và bốn metric RAGAS.
 
-## Yêu cầu 1: Sản phẩm nhóm RAG Chatbot
+## Dữ Liệu
 
-Xây dựng chatbot trả lời câu hỏi về dịch vụ và chính sách đại học liên quan.
+Corpus hiện gồm 10 tài liệu VinUniversity:
 
-**Yêu cầu:**
-- Giao diện chat (Streamlit / Gradio / Chainlit)
-- Trả lời có citation (dựa trên Task 10)
-- Hỗ trợ follow-up questions (conversation memory)
-- Hiển thị source documents đã dùng
+| Nhóm | Nội dung |
+|---|---|
+| Legal | Academic regulations, international student handbook, library borrowing privilege, library services, tuition and financial support |
+| News/Services | Alumni engagement, career opportunities, giving, student information portal, sustainability |
 
-**Stack gợi ý:**
-```
-Chainlit/Streamlit → Retrieval (Task 9) → Generation (Task 10) → Display
-```
+File gốc nằm trong `data/landing/`. File Markdown sau chuẩn hóa nằm trong `data/standardized/`. Năm trang news được lưu thủ công dưới dạng PDF; JSON sidecar giữ title, thời gian thu thập và nội dung Markdown. URL nguồn cần được cập nhật khi có URL chính xác.
 
----
+## Kiến Trúc
 
-## Yêu cầu 2: RAG Evaluation Pipeline
-
-Sử dụng **1 trong 3 framework** sau để evaluate pipeline RAG của nhóm:
-
-### Framework lựa chọn
-
-| Framework | Cài đặt | Đặc điểm |
-|-----------|---------|-----------|
-| [DeepEval](https://github.com/confident-ai/deepeval) | `pip install deepeval` | Nhiều metric built-in, dễ integrate với pytest |
-| [RAGAS](https://github.com/explodinggradients/ragas) | `pip install ragas` | Chuẩn industry cho RAG eval, 3 trục chính |
-| [TruLens](https://github.com/truera/trulens) | `pip install trulens` | Dashboard UI, feedback functions mạnh |
-
-### Yêu cầu Evaluation
-
-1. **Tạo Golden Dataset** — tối thiểu 15 cặp Q&A (question, expected_answer, expected_context)
-2. **Chạy evaluation** trên toàn bộ golden dataset với các metrics sau:
-   - **Faithfulness** — câu trả lời có bám đúng context không?
-   - **Answer Relevance** — câu trả lời có đúng câu hỏi không?
-   - **Context Recall** — retriever có lấy đủ evidence không?
-   - **Context Precision** — trong context lấy về, bao nhiêu % thực sự hữu ích?
-3. **So sánh A/B** — chạy eval trên ít nhất 2 config khác nhau (ví dụ: có reranking vs không reranking, hoặc hybrid vs dense-only)
-4. **Báo cáo** — bảng điểm + phân tích worst performers + đề xuất cải tiến
-
-Xem code mẫu (DeepEval/RAGAS/TruLens) chi tiết trong `README.md` gốc mục "Yêu cầu 2".
-
-### Deliverable Evaluation
-
-- [ ] File `group_project/evaluation/golden_dataset.json` — 15+ cặp Q&A
-- [ ] File `group_project/evaluation/eval_pipeline.py` — script chạy evaluation
-- [ ] File `group_project/evaluation/results.md` — bảng điểm + phân tích
-- [ ] So sánh A/B ít nhất 2 configs
-
----
-
-## Yêu Cầu Chung
-
-1. **Tích hợp pipeline** từ bài cá nhân của các thành viên
-2. **Demo hoạt động được** trong buổi trình bày (chạy local hoặc deploy)
-3. **Evaluation pipeline** chạy được và có báo cáo kết quả
-4. **Code push lên repository** chung của nhóm
-5. **README** mô tả kiến trúc và phân công (điền bên dưới)
-
----
-
-## Kiến Trúc Hệ Thống
-
-```
-[Vẽ diagram kiến trúc ở đây]
+```text
+Public PDF / service pages
+          |
+          v
+ data/landing/ -> MarkItDown -> data/standardized/
+                                      |
+                         Recursive chunks (800/120)
+                                      |
+                multilingual MiniLM embeddings
+                                      |
+Question -----------------------------+----------------------+
+   |                                                         |
+   +-> Semantic search / Chroma                              |
+   +-> BM25 lexical search                                  |
+              |                                              |
+              +-> RRF fusion (k=60) -> optional Jina rerank |
+                                      |                      |
+                         original cosine < 0.48              |
+                                      +-> PageIndex fallback-+
+                                      |
+                      reorder + grounded context
+                                      |
+                 Gemini / extractive cited generation
+                                      |
+                           Streamlit chatbot
 ```
 
----
+Điều kiện fallback sử dụng **cosine similarity gốc** từ semantic search. Không dùng điểm RRF để quyết định fallback vì RRF chỉ thể hiện thứ hạng và top score thường quanh `0.016` với `k=60`.
 
-## Phân Công Công Việc
+## Cấu Trúc Chính
 
-| Thành viên | MSSV | Nhiệm vụ | Trạng thái |
-|-----------|------|----------|------------|
-| | | | |
-| | | | |
-| | | | |
-| | | | |
+```text
+app.py                                # Streamlit chatbot
+src/task1_collect_legal_docs.py       # Task 1 starter
+src/task2_crawl_news.py               # Task 2 starter
+src/task3_convert_markdown.py         # Task 3 starter
+src/individual_tasks_1_3.py           # Workflow cá nhân Task 1-3
+src/task4_chunking_indexing.py        # Chunking, embedding, Chroma
+src/task5_semantic_search.py          # Semantic + local HyDE search
+src/task6_lexical_search.py           # BM25 + TF-IDF
+src/task7_reranking.py                # RRF, MMR, optional Jina
+src/task8_pageindex_vectorless.py     # PageIndex + local fallback
+src/task9_retrieval_pipeline.py       # Hybrid retrieval pipeline
+src/task10_generation.py              # Gemini/cited generation
+group_project/evaluation/             # Golden dataset, runner, report
+DEMO_GUIDE.md                         # Kịch bản demo 7 phút
+```
 
----
+## Cài Đặt
 
-## Hướng Dẫn Chạy
+Yêu cầu Python 3.11.
 
-```bash
-# Cài đặt dependencies
-pip install -r requirements.txt
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+```
 
-# Chạy app
+Nếu PowerShell chặn activate script:
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+.\.venv\Scripts\Activate.ps1
+```
+
+## Cấu Hình
+
+Tạo `.env` tại thư mục gốc. Không commit file này.
+
+```dotenv
+# Bắt buộc để sinh câu trả lời trong cấu hình demo hiện tại
+GEMINI_API_KEY=your_key
+GEMINI_MODEL=gemini-2.5-flash
+
+# Tùy chọn
+PAGEINDEX_API_KEY=your_pageindex_key
+JINA_API_KEY=your_jina_key
+RERANK_METHOD=rrf
+```
+
+`RERANK_METHOD` nhận `rrf`, `cross_encoder` hoặc `mmr`. Khi thiếu key Gemini, hệ thống dùng extractive fallback hoặc grounded refusal. Khi thiếu PageIndex/Jina key, pipeline vẫn chạy local.
+
+## Chuẩn Bị Dữ Liệu Và Index
+
+Nếu cần chạy lại Task 1-3:
+
+```powershell
+python src\individual_tasks_1_3.py import-legal
+python src\individual_tasks_1_3.py convert
+```
+
+Tạo lại Chroma index sau khi corpus thay đổi:
+
+```powershell
+python -m src.task4_chunking_indexing
+```
+
+`chroma_db/` là artifact local sinh lại được, không phải source of truth của corpus.
+
+## Chạy Chatbot
+
+```powershell
 streamlit run app.py
-# hoặc
-chainlit run app.py
 ```
 
----
+Mở `http://localhost:8501`. Các câu hỏi demo khuyến nghị:
 
-## Lưu ý
+1. `Sinh viên được đặt phòng học nhóm trong bao lâu?`
+2. `Có thể đặt trước bao lâu và nếu đến muộn thì sao?`
+3. `Học phí được thanh toán vào thời điểm nào?`
+4. `VinUniversity có chính sách bảo hiểm xe trên sao Hỏa không?`
 
-Hãy giữ lại repo này nếu như bạn học track 3 giai đoạn 2, chúng ta sẽ phát triển tiếp dự án lên knowledge graph để khắc phục các câu hỏi hóc búa khi có các câu hỏi khó.
+Câu 1 kiểm tra retrieval/citation, câu 2 kiểm tra follow-up memory, câu 3 kiểm tra corpus học phí, câu 4 kiểm tra PageIndex fallback và grounded refusal.
+
+## Kiểm Thử
+
+Chạy toàn bộ 35 test Task 1-10:
+
+```powershell
+python -m pytest tests\test_individual.py -v
+```
+
+Chạy theo checkpoint:
+
+```powershell
+python -m pytest tests\test_individual.py -k "Task1 or Task2 or Task3"
+python -m pytest tests\test_individual.py -k "Task4 or Task5 or Task6"
+python -m pytest tests\test_individual.py -k "Task7 or Task8"
+python -m pytest tests\test_individual.py -k "Task9 or Task10"
+```
+
+## Evaluation
+
+Golden dataset tại `evaluation/golden_dataset.json` có 15 câu, expected answer, expected context và expected source.
+
+Chạy A/B nhanh, không gọi LLM judge:
+
+```powershell
+python -m group_project.evaluation.eval_pipeline --mode quick
+```
+
+Chạy RAGAS bằng Gemini trên 5 câu để hạn chế rate limit:
+
+```powershell
+python -m group_project.evaluation.eval_pipeline --mode ragas --limit 5
+```
+
+Hai cấu hình so sánh:
+
+- Config A: semantic + BM25 + RRF rerank.
+- Config B: semantic + BM25, không final rerank.
+
+Báo cáo sinh tại `evaluation/results.md`, gồm Faithfulness, Answer Relevance, Context Recall, Context Precision, bottom-3 và đề xuất cải tiến. Quick mode dùng deterministic retrieval proxy; điểm RAGAS mới là điểm LLM-judged dùng cho báo cáo cuối.
+
+## Phân Công
+
+| Thành viên / nhánh | MSSV | Vai trò chính | Trạng thái |
+|---|---|---|---|
+| Nguyễn Đỗ Khải Hoàn (`khaihoan`) | Cập nhật sau | Data pipeline, retrieval integration, Streamlit demo, documentation | Hoàn thành |
+| Lê Thành Vinh (`Le-Thanh-Vinh`) | Cập nhật sau | Thành viên nhóm / tích hợp theo nhánh | Chờ merge |
+| Nguyễn Văn Duy (`nguyenvanduy`) | Cập nhật sau | Thành viên nhóm / tích hợp theo nhánh | Chờ merge |
+| Thành viên thứ tư | Cập nhật sau | Evaluation và QA | Cập nhật sau |
+
+Các tên/MSSV còn thiếu cần được trưởng nhóm cập nhật trước khi nộp chính thức. Không suy đoán MSSV từ tên nhánh GitHub.
+
+## Demo
+
+Kịch bản, phân vai, câu hỏi mẫu và phương án dự phòng nằm trong [`../DEMO_GUIDE.md`](../DEMO_GUIDE.md).
+
+## Hạn Chế
+
+- Năm trang news hiện thiếu URL nguồn đã xác minh trong metadata.
+- PageIndex và Jina phụ thuộc quota/dịch vụ bên ngoài; local fallback được dùng khi lỗi.
+- Threshold cosine `0.48` cần tiếp tục hiệu chỉnh trên tập query in-domain/out-of-domain lớn hơn.
+- Một số PDF in từ website có text layer kém; workflow dùng text fallback đã kiểm tra từ ngày trước.
+
+## Bảo Mật
+
+- `.env`, PageIndex document IDs và cache tạm được loại khỏi Git.
+- Không đưa API key vào screenshot, log, README hoặc commit.
+- Chỉ sử dụng tài liệu công khai và tôn trọng robots policy khi crawl.

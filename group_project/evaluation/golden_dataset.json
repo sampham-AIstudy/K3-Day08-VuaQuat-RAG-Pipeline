@@ -1,17 +1,92 @@
 [
   {
-    "question": "Học phí hàng năm của chương trình Business tại RMIT Vietnam là bao nhiêu?",
-    "expected_answer": "Khoảng 375.840.000 VND mỗi năm (tùy chương trình cụ thể).",
-    "expected_context": "Trang Tuition Fees, mục Undergraduate Programs"
+    "question": "Học phí VinUniversity được thanh toán vào thời điểm nào trong năm học?",
+    "expected_answer": "Học phí được thanh toán hai lần mỗi năm, vào đầu học kỳ chính mùa Thu và mùa Xuân.",
+    "expected_context": "Mục Tuition Fee của tài liệu học phí và hỗ trợ tài chính năm học 2024-2025.",
+    "expected_source": "vinuni-tuition-financial-support.md"
   },
   {
-    "question": "Học phí được thanh toán theo hình thức nào?",
-    "expected_answer": "Thanh toán theo từng học kỳ, tính theo từng môn học đã đăng ký.",
-    "expected_context": "Trang Tuition Fees, mục Payment Structure"
+    "question": "Tài liệu học phí của VinUniversity đề cập những hình thức hỗ trợ tài chính nào?",
+    "expected_answer": "Tài liệu đề cập học bổng và hỗ trợ tài chính bên cạnh thông tin học phí.",
+    "expected_context": "Tuition Fees, Scholarships, Financial Aids.",
+    "expected_source": "vinuni-tuition-financial-support.md"
   },
   {
-    "question": "Trường có cung cấp ký túc xá trong khuôn viên không?",
-    "expected_answer": "Không — trường không cung cấp chỗ ở trong khuôn viên, nhưng có đội ngũ hỗ trợ sinh viên tìm chỗ ở gần trường.",
-    "expected_context": "Trang Accommodation Services"
+    "question": "VinUniversity định nghĩa minor như thế nào?",
+    "expected_answer": "Minor là một nhóm môn học có cấu trúc tập trung vào một ngành học, giúp sinh viên phát triển hiểu biết chuyên sâu ở một lĩnh vực hoặc chủ đề nghề nghiệp.",
+    "expected_context": "Glossary of Terms trong Academic Regulations.",
+    "expected_source": "vinuni-academic-regulations.md"
+  },
+  {
+    "question": "Sinh viên có thể nhận double degree trong điều kiện nào?",
+    "expected_answer": "Sinh viên phải hoàn thành đầy đủ yêu cầu của cả hai bằng; chỉ hoàn thành hai major nhưng yêu cầu của một degree thì không được cấp double degree.",
+    "expected_context": "Định nghĩa Double Degree trong Academic Regulations.",
+    "expected_source": "vinuni-academic-regulations.md"
+  },
+  {
+    "question": "Phòng học nhóm tại thư viện VinUniversity dành cho nhóm tối thiểu bao nhiêu người?",
+    "expected_answer": "Phòng học nhóm dành cho nhóm từ hai người trở lên.",
+    "expected_context": "Room booking - Book a Library Study Room.",
+    "expected_source": "vinuni-library-services.md"
+  },
+  {
+    "question": "Một nhóm được đặt phòng học thư viện tối đa bao lâu mỗi lượt?",
+    "expected_answer": "Tối đa 2 giờ mỗi lượt, 2 lượt mỗi ngày và 4 lượt mỗi tuần tính trên tất cả các phòng.",
+    "expected_context": "Giới hạn thời gian trong quy định Room booking.",
+    "expected_source": "vinuni-library-services.md"
+  },
+  {
+    "question": "Có thể đặt trước phòng học thư viện sớm tối đa bao lâu?",
+    "expected_answer": "Có thể đặt trong ngày hoặc sớm tối đa một tuần.",
+    "expected_context": "Quy định Reservation của Room booking.",
+    "expected_source": "vinuni-library-services.md"
+  },
+  {
+    "question": "Điều gì xảy ra nếu không đến phòng học trong 10 phút đầu?",
+    "expected_answer": "Phòng sẽ được giải phóng nếu người đặt không xuất hiện trong 10 phút đầu.",
+    "expected_context": "Quy định no-show của Room booking.",
+    "expected_source": "vinuni-library-services.md"
+  },
+  {
+    "question": "Quyền mượn tài liệu thư viện được xác định theo những yếu tố nào?",
+    "expected_answer": "Quyền mượn được trình bày theo nhóm người dùng, số lượng tài liệu, thời hạn mượn và gia hạn.",
+    "expected_context": "Bảng Borrowing privilege của thư viện.",
+    "expected_source": "vinuni-library-borrowing-privilege.md"
+  },
+  {
+    "question": "Cẩm nang sinh viên quốc tế mô tả ngôn ngữ giảng dạy tại VinUniversity như thế nào?",
+    "expected_answer": "Các chương trình được giảng dạy bằng tiếng Anh.",
+    "expected_context": "Phần Welcome của International Student Handbook.",
+    "expected_source": "vinuni-international-student-handbook.md"
+  },
+  {
+    "question": "Sinh viên quốc tế tại VinUniversity đến từ đâu?",
+    "expected_answer": "Cẩm nang cho biết sinh viên đến từ nhiều nơi trên thế giới, tạo nên môi trường học tập đa dạng và năng động.",
+    "expected_context": "Phần Welcome của International Student Handbook.",
+    "expected_source": "vinuni-international-student-handbook.md"
+  },
+  {
+    "question": "Cổng thông tin sinh viên VinUniversity phục vụ đối tượng nào?",
+    "expected_answer": "Cổng thông tin là điểm bắt đầu để sinh viên truy cập thông tin và dịch vụ trong hành trình tại VinUniversity.",
+    "expected_context": "Trang Cổng Thông Tin Sinh Viên.",
+    "expected_source": "vinuni-student-information-portal.md"
+  },
+  {
+    "question": "Hoạt động Alumni Engagement hướng đến những mục tiêu nào?",
+    "expected_answer": "Hoạt động hướng đến kết nối mạng lưới, hỗ trợ gây quỹ, giáo dục liên tục và ghi nhận thành tựu của cộng đồng cựu sinh viên.",
+    "expected_context": "Trang Alumni Engagement.",
+    "expected_source": "vinuni-alumni-engagement.md"
+  },
+  {
+    "question": "Trang Giving to VinUniversity giới thiệu nội dung gì?",
+    "expected_answer": "Trang giới thiệu các lĩnh vực tài trợ nhằm nuôi dưỡng tài năng trẻ và hỗ trợ sứ mệnh của trường.",
+    "expected_context": "Trang Giving to VinUniversity, phần Các lĩnh vực tài trợ.",
+    "expected_source": "vinuni-giving.md"
+  },
+  {
+    "question": "Trang Sustainability của VinUniversity trình bày định hướng nào?",
+    "expected_answer": "Trang trình bày kế hoạch và tầm nhìn phát triển bền vững của VinUniversity.",
+    "expected_context": "Trang Sustainability, phần Kế hoạch của chúng tôi và Tầm nhìn.",
+    "expected_source": "vinuni-sustainability.md"
   }
 ]

@@ -1,56 +1,33 @@
 # RAG Evaluation Results
 
-## Framework sử dụng
-
-> Ghi rõ framework đã chọn: DeepEval / RAGAS / TruLens
-
----
+**Framework:** Deterministic offline proxy (demo mode)
 
 ## Overall Scores
 
-| Metric | Config A (hybrid + rerank) | Config B (dense-only) | Δ |
-|--------|---------------------------|----------------------|---|
-| Faithfulness | | | |
-| Answer Relevance | | | |
-| Context Recall | | | |
-| Context Precision | | | |
-| **Average** | | | |
+| Metric | Config A: hybrid + rerank | Config B: no final rerank | Delta |
+|---|---:|---:|---:|
+| Faithfulness | 0.493 | 0.613 | -0.120 |
+| Answer relevance | 0.493 | 0.613 | -0.120 |
+| Context recall | 0.933 | 0.800 | +0.133 |
+| Context precision | 0.400 | 0.307 | +0.093 |
+| **Average** | **0.580** | **0.583** | **-0.003** |
 
----
+## A/B Analysis
 
-## A/B Comparison Analysis
+Config A uses semantic + BM25 fusion followed by RRF reranking. Config B uses the same hybrid candidates without the final reranking stage.
 
-**Config A:**
-> Mô tả config ...
+## Worst Performers
 
-**Config B:**
-> Mô tả config ...
-
-**Kết luận:**
-> Config nào tốt hơn? Vì sao? (2-3 câu)
-
----
-
-## Worst Performers (Bottom 3)
-
-| # | Question | Faithfulness | Relevance | Recall | Failure Stage | Root Cause |
-|---|----------|-------------|-----------|--------|---------------|------------|
-| 1 | | | | | | |
-| 2 | | | | | | |
-| 3 | | | | | | |
-
----
+| # | Question | Average | Expected source |
+|---:|---|---:|---|
+| 1 | Điều gì xảy ra nếu không đến phòng học trong 10 phút đầu? | 0.167 | vinuni-library-services.md |
+| 2 | Có thể đặt trước phòng học thư viện sớm tối đa bao lâu? | 0.350 | vinuni-library-services.md |
+| 3 | Một nhóm được đặt phòng học thư viện tối đa bao lâu mỗi lượt? | 0.362 | vinuni-library-services.md |
 
 ## Recommendations
 
-### Cải tiến 1
-**Action:**
-**Expected impact:**
+1. Add verified source URLs to the five manually saved news documents.
+2. Tune the cosine fallback threshold on in-domain and out-of-domain validation queries.
+3. Expand thin library/news pages and rerun indexing before the final RAGAS evaluation.
 
-### Cải tiến 2
-**Action:**
-**Expected impact:**
-
-### Cải tiến 3
-**Action:**
-**Expected impact:**
+> Quick mode metrics are deterministic retrieval proxies. Use `--mode ragas` for LLM-judged final scores.

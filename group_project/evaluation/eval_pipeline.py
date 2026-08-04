@@ -1,221 +1,271 @@
-"""
-RAG Evaluation Pipeline.
+"""Evaluation runner for the VinUniversity Services RAG demo.
 
-Sử dụng DeepEval / RAGAS / TruLens để đánh giá chất lượng RAG pipeline.
-Chọn 1 framework và implement đầy đủ.
-
-Yêu cầu:
-    1. Load golden_dataset.json (≥15 Q&A pairs)
-    2. Chạy RAG pipeline trên từng question
-    3. Evaluate với 4 metrics: faithfulness, relevance, context_recall, context_precision
-    4. So sánh A/B ít nhất 2 configs
-    5. Export results ra results.md
-
-Lưu ý rate limit nếu dùng model OpenRouter ":free": RAGAS/DeepEval gọi LLM RẤT NHIỀU LẦN
-(không phải 1 lần/câu hỏi mà nhiều lần/metric/câu hỏi). Model free của OpenRouter giới hạn
-50 request/ngày CHO CẢ TÀI KHOẢN (không phải theo model hay theo API key — đổi model free
-khác hay tạo key mới KHÔNG reset quota). Nếu chạy full 15+ câu hỏi mà bị rate limit giữa
-chừng, thử giảm xuống subset 5 câu để chạy kịp trong buổi, hoặc nạp $10 credit để mở khóa
-1000 request/ngày.
+Quick mode is deterministic and rate-limit free. RAGAS mode runs the four
+required LLM-based metrics and can be limited to five cases during a live demo.
 """
 
+from __future__ import annotations
+
+import argparse
 import json
+import os
+import re
+import sys
 from pathlib import Path
 
-GOLDEN_DATASET_PATH = Path(__file__).parent / "golden_dataset.json"
-RESULTS_PATH = Path(__file__).parent / "results.md"
+
+EVALUATION_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = EVALUATION_DIR.parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from dotenv import load_dotenv
+
+load_dotenv(PROJECT_ROOT / ".env")
+
+GOLDEN_DATASET_PATH = EVALUATION_DIR / "golden_dataset.json"
+RESULTS_PATH = EVALUATION_DIR / "results.md"
+TOKEN_PATTERN = re.compile(r"\w+", flags=re.UNICODE)
 
 
 def load_golden_dataset() -> list[dict]:
-    """Load golden dataset từ JSON file."""
-    with open(GOLDEN_DATASET_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)
+    data = json.loads(GOLDEN_DATASET_PATH.read_text(encoding="utf-8"))
+    required = {"question", "expected_answer", "expected_context", "expected_source"}
+    if len(data) < 15:
+        raise ValueError("Golden dataset must contain at least 15 cases")
+    for index, item in enumerate(data, start=1):
+        missing = required - item.keys()
+        if missing:
+            raise ValueError(f"Case {index} is missing: {sorted(missing)}")
+    return data
 
 
-# =============================================================================
-# Option 1: DeepEval
-# =============================================================================
-
-def evaluate_with_deepeval(rag_pipeline, golden_dataset: list[dict]) -> dict:
-    """
-    Evaluate RAG pipeline sử dụng DeepEval.
-
-    pip install deepeval
-    """
-    # TODO: Implement
-    #
-    # from deepeval import evaluate
-    # from deepeval.metrics import (
-    #     FaithfulnessMetric,
-    #     AnswerRelevancyMetric,
-    #     ContextualRecallMetric,
-    #     ContextualPrecisionMetric,
-    # )
-    # from deepeval.test_case import LLMTestCase
-    #
-    # test_cases = []
-    # for item in golden_dataset:
-    #     result = rag_pipeline.generate_with_citation(item["question"])
-    #     test_case = LLMTestCase(
-    #         input=item["question"],
-    #         actual_output=result["answer"],
-    #         expected_output=item["expected_answer"],
-    #         retrieval_context=[c["content"] for c in result["sources"]],
-    #     )
-    #     test_cases.append(test_case)
-    #
-    # metrics = [
-    #     FaithfulnessMetric(threshold=0.7),
-    #     AnswerRelevancyMetric(threshold=0.7),
-    #     ContextualRecallMetric(threshold=0.7),
-    #     ContextualPrecisionMetric(threshold=0.7),
-    # ]
-    #
-    # results = evaluate(test_cases, metrics)
-    # return results
-    raise NotImplementedError("Implement evaluate_with_deepeval")
+def _tokens(text: str) -> set[str]:
+    return set(TOKEN_PATTERN.findall(text.casefold()))
 
 
-# =============================================================================
-# Option 2: RAGAS
-# =============================================================================
-
-def evaluate_with_ragas(rag_pipeline, golden_dataset: list[dict]) -> dict:
-    """
-    Evaluate RAG pipeline sử dụng RAGAS.
-
-    pip install ragas
-    """
-    # TODO: Implement
-    #
-    # from ragas import evaluate
-    # from ragas.metrics import (
-    #     faithfulness,
-    #     answer_relevancy,
-    #     context_recall,
-    #     context_precision,
-    # )
-    # from datasets import Dataset
-    #
-    # eval_data = {"question": [], "answer": [], "contexts": [], "ground_truth": []}
-    #
-    # for item in golden_dataset:
-    #     result = rag_pipeline.generate_with_citation(item["question"])
-    #     eval_data["question"].append(item["question"])
-    #     eval_data["answer"].append(result["answer"])
-    #     eval_data["contexts"].append([c["content"] for c in result["sources"]])
-    #     eval_data["ground_truth"].append(item["expected_answer"])
-    #
-    # dataset = Dataset.from_dict(eval_data)
-    # result = evaluate(
-    #     dataset,
-    #     metrics=[faithfulness, answer_relevancy, context_recall, context_precision],
-    # )
-    # return result.to_pandas()
-    raise NotImplementedError("Implement evaluate_with_ragas")
+def _source(chunk: dict) -> str:
+    metadata = chunk.get("metadata", {}) or {}
+    return str(metadata.get("source") or metadata.get("source_path") or "")
 
 
-# =============================================================================
-# Option 3: TruLens
-# =============================================================================
-
-def evaluate_with_trulens(rag_pipeline, golden_dataset: list[dict]) -> dict:
-    """
-    Evaluate RAG pipeline sử dụng TruLens.
-
-    pip install trulens
-    """
-    # TODO: Implement
-    #
-    # from trulens.apps.custom import TruCustomApp
-    # from trulens.core import Feedback
-    # from trulens.providers.openai import OpenAI as TruOpenAI
-    #
-    # provider = TruOpenAI()
-    #
-    # f_faithfulness = Feedback(provider.groundedness_measure_with_cot_reasons).on_output()
-    # f_relevance = Feedback(provider.relevance).on_input_output()
-    # f_context_relevance = Feedback(provider.context_relevance).on_input()
-    #
-    # tru_rag = TruCustomApp(
-    #     rag_pipeline,
-    #     app_name="UniversityServices_RAG",
-    #     feedbacks=[f_faithfulness, f_relevance, f_context_relevance],
-    # )
-    #
-    # with tru_rag as recording:
-    #     for item in golden_dataset:
-    #         rag_pipeline.generate_with_citation(item["question"])
-    #
-    # # Dashboard: from trulens.dashboard import run_dashboard; run_dashboard()
-    raise NotImplementedError("Implement evaluate_with_trulens")
+def _overlap(left: str, right: str) -> float:
+    left_tokens, right_tokens = _tokens(left), _tokens(right)
+    if not left_tokens:
+        return 0.0
+    return len(left_tokens & right_tokens) / len(left_tokens)
 
 
-# =============================================================================
-# A/B Comparison
-# =============================================================================
-
-def compare_configs(rag_pipeline, golden_dataset: list[dict]):
-    """
-    So sánh A/B giữa ít nhất 2 configs.
-
-    Gợi ý configs để so sánh:
-    - Config A: hybrid search + reranking
-    - Config B: dense-only (không reranking)
-    - Config C: hybrid search + PageIndex fallback
-    """
-    # TODO: Implement A/B comparison
-    #
-    # configs = {
-    #     "hybrid_rerank": {"use_reranking": True, "alpha": 0.5},
-    #     "dense_only": {"use_reranking": False, "alpha": 1.0},
-    # }
-    #
-    # results = {}
-    # for config_name, params in configs.items():
-    #     # Run eval with this config
-    #     ...
-    #     results[config_name] = scores
-    #
-    # return results
-    raise NotImplementedError("Implement compare_configs")
+def _quick_case(item: dict, chunks: list[dict]) -> dict:
+    expected_source = item["expected_source"]
+    source_hits = [chunk for chunk in chunks if expected_source in _source(chunk)]
+    contexts = [str(chunk.get("content", "")) for chunk in chunks]
+    combined_context = " ".join(contexts)
+    context_recall = 1.0 if source_hits else 0.0
+    context_precision = len(source_hits) / len(chunks) if chunks else 0.0
+    answer_relevance = _overlap(item["expected_answer"], combined_context)
+    # Quick mode is retrieval-grounded: faithfulness estimates how much of the
+    # expected answer is supported by retrieved text, not an LLM-judge score.
+    faithfulness = _overlap(item["expected_answer"], combined_context)
+    return {
+        "question": item["question"],
+        "faithfulness": faithfulness,
+        "answer_relevance": answer_relevance,
+        "context_recall": context_recall,
+        "context_precision": context_precision,
+        "expected_source": expected_source,
+        "retrieved_sources": [_source(chunk) for chunk in chunks],
+    }
 
 
-# =============================================================================
-# Export Results
-# =============================================================================
+def _averages(cases: list[dict]) -> dict[str, float]:
+    metrics = ("faithfulness", "answer_relevance", "context_recall", "context_precision")
+    return {
+        metric: sum(case[metric] for case in cases) / len(cases) if cases else 0.0
+        for metric in metrics
+    }
 
-def export_results(results: dict, comparison: dict):
-    """Export evaluation results to results.md"""
-    # TODO: Format and write results
-    #
-    # content = "# RAG Evaluation Results\n\n"
-    # content += "## Overall Scores\n\n"
-    # content += "| Metric | Score |\n|--------|-------|\n"
-    # ...
-    # content += "\n## A/B Comparison\n\n"
-    # ...
-    # content += "\n## Worst Performers\n\n"
-    # ...
-    # content += "\n## Recommendations\n\n"
-    # ...
-    #
-    # RESULTS_PATH.write_text(content, encoding="utf-8")
-    raise NotImplementedError("Implement export_results")
+
+def run_quick_config(golden_dataset: list[dict], use_reranking: bool) -> dict:
+    from src.task9_retrieval_pipeline import retrieve
+
+    cases = []
+    for index, item in enumerate(golden_dataset, start=1):
+        print(f"[{index}/{len(golden_dataset)}] {item['question']}")
+        chunks = retrieve(
+            item["question"],
+            top_k=5,
+            score_threshold=-1.0,
+            use_reranking=use_reranking,
+        )
+        cases.append(_quick_case(item, chunks))
+    return {"scores": _averages(cases), "cases": cases}
+
+
+def compare_configs(golden_dataset: list[dict]) -> dict:
+    """Compare hybrid+rerank (A) with hybrid without final reranking (B)."""
+    return {
+        "A_hybrid_rerank": run_quick_config(golden_dataset, use_reranking=True),
+        "B_hybrid_no_rerank": run_quick_config(golden_dataset, use_reranking=False),
+    }
+
+
+class LocalSentenceEmbeddings:
+    """Minimal LangChain-compatible adapter around the Task 4 model."""
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        from src.task4_chunking_indexing import get_embedding_model
+
+        return get_embedding_model().encode(
+            texts, normalize_embeddings=True
+        ).tolist()
+
+    def embed_query(self, text: str) -> list[float]:
+        return self.embed_documents([text])[0]
+
+
+def evaluate_with_ragas(golden_dataset: list[dict]) -> dict:
+    """Run the four required RAGAS metrics using Gemini as the judge."""
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not gemini_key:
+        raise RuntimeError("GEMINI_API_KEY is required for --mode ragas")
+
+    from datasets import Dataset
+    from langchain_openai import ChatOpenAI
+    from ragas import evaluate
+    from ragas.metrics import (
+        answer_relevancy,
+        context_precision,
+        context_recall,
+        faithfulness,
+    )
+    from src.task10_generation import generate_with_citation
+
+    rows = {"question": [], "answer": [], "contexts": [], "ground_truth": []}
+    for index, item in enumerate(golden_dataset, start=1):
+        print(f"[{index}/{len(golden_dataset)}] Generating: {item['question']}")
+        result = generate_with_citation(item["question"], top_k=5)
+        rows["question"].append(item["question"])
+        rows["answer"].append(result["answer"])
+        rows["contexts"].append([chunk["content"] for chunk in result["sources"]])
+        rows["ground_truth"].append(item["expected_answer"])
+
+    judge = ChatOpenAI(
+        api_key=gemini_key,
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+        model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+        temperature=0,
+    )
+    result = evaluate(
+        Dataset.from_dict(rows),
+        metrics=[faithfulness, answer_relevancy, context_recall, context_precision],
+        llm=judge,
+        embeddings=LocalSentenceEmbeddings(),
+    )
+    frame = result.to_pandas()
+    mapping = {
+        "faithfulness": "faithfulness",
+        "answer_relevancy": "answer_relevance",
+        "context_recall": "context_recall",
+        "context_precision": "context_precision",
+    }
+    cases = []
+    for index, item in frame.iterrows():
+        case = {"question": rows["question"][index]}
+        for column, output_name in mapping.items():
+            case[output_name] = float(item.get(column, 0.0) or 0.0)
+        cases.append(case)
+    return {"scores": _averages(cases), "cases": cases}
+
+
+def export_results(comparison: dict, framework: str) -> None:
+    config_a = comparison["A_hybrid_rerank"]
+    config_b = comparison["B_hybrid_no_rerank"]
+    labels = {
+        "faithfulness": "Faithfulness",
+        "answer_relevance": "Answer relevance",
+        "context_recall": "Context recall",
+        "context_precision": "Context precision",
+    }
+    lines = [
+        "# RAG Evaluation Results",
+        "",
+        f"**Framework:** {framework}",
+        "",
+        "## Overall Scores",
+        "",
+        "| Metric | Config A: hybrid + rerank | Config B: no final rerank | Delta |",
+        "|---|---:|---:|---:|",
+    ]
+    for key, label in labels.items():
+        score_a = config_a["scores"][key]
+        score_b = config_b["scores"][key]
+        lines.append(f"| {label} | {score_a:.3f} | {score_b:.3f} | {score_a-score_b:+.3f} |")
+    average_a = sum(config_a["scores"].values()) / 4
+    average_b = sum(config_b["scores"].values()) / 4
+    lines.extend(
+        [
+            f"| **Average** | **{average_a:.3f}** | **{average_b:.3f}** | **{average_a-average_b:+.3f}** |",
+            "",
+            "## A/B Analysis",
+            "",
+            "Config A uses semantic + BM25 fusion followed by RRF reranking. Config B uses the same hybrid candidates without the final reranking stage.",
+            "",
+            "## Worst Performers",
+            "",
+            "| # | Question | Average | Expected source |",
+            "|---:|---|---:|---|",
+        ]
+    )
+    ranked = sorted(
+        config_a["cases"],
+        key=lambda case: sum(case[key] for key in labels) / 4,
+    )[:3]
+    for index, case in enumerate(ranked, start=1):
+        average = sum(case[key] for key in labels) / 4
+        question = case["question"].replace("|", "\\|")
+        expected_source = case.get("expected_source", "See golden dataset")
+        lines.append(f"| {index} | {question} | {average:.3f} | {expected_source} |")
+    lines.extend(
+        [
+            "",
+            "## Recommendations",
+            "",
+            "1. Add verified source URLs to the five manually saved news documents.",
+            "2. Tune the cosine fallback threshold on in-domain and out-of-domain validation queries.",
+            "3. Expand thin library/news pages and rerun indexing before the final RAGAS evaluation.",
+            "",
+            "> Quick mode metrics are deterministic retrieval proxies. Use `--mode ragas` for LLM-judged final scores.",
+        ]
+    )
+    RESULTS_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"Wrote {RESULTS_PATH}")
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Evaluate the VinUniversity RAG demo")
+    parser.add_argument("--mode", choices=("quick", "ragas"), default="quick")
+    parser.add_argument("--limit", type=int, default=0, help="Use first N cases; 0 means all")
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    dataset = load_golden_dataset()
+    if args.limit > 0:
+        dataset = dataset[: args.limit]
+    if args.mode == "ragas":
+        ragas_result = evaluate_with_ragas(dataset)
+        comparison = {
+            "A_hybrid_rerank": ragas_result,
+            "B_hybrid_no_rerank": run_quick_config(dataset, use_reranking=False),
+        }
+        framework = "RAGAS (Config A) + deterministic proxy baseline (Config B)"
+    else:
+        comparison = compare_configs(dataset)
+        framework = "Deterministic offline proxy (demo mode)"
+    export_results(comparison, framework)
+    return 0
 
 
 if __name__ == "__main__":
-    golden_dataset = load_golden_dataset()
-    print(f"Loaded {len(golden_dataset)} test cases")
-
-    # TODO: Import your RAG pipeline
-    # from src.task10_generation import generate_with_citation
-    #
-    # Chọn 1 framework:
-    # results = evaluate_with_deepeval(pipeline, golden_dataset)
-    # results = evaluate_with_ragas(pipeline, golden_dataset)
-    # results = evaluate_with_trulens(pipeline, golden_dataset)
-    #
-    # comparison = compare_configs(pipeline, golden_dataset)
-    # export_results(results, comparison)
-    print("⚠ Implement evaluation logic and run again!")
+    raise SystemExit(main())
